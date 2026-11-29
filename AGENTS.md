@@ -34,12 +34,21 @@ Ayrıntılar:
 8. Aşamalar üç sonuçtan birini döndürür: `done`, `waiting_approval`,
    `paused_quota`. Ajan kotası `AgentQuotaError` ile fırlatılırsa `paused_quota`
    olur.
-9. `/health` dışındaki tüm HTTP uçları `Authorization: Bearer APP_TOKEN` ister.
+9. `/health`, `/auth/*` ve statik dosyalar dışındaki tüm HTTP uçları oturum
+   çerezi ya da `Authorization: Bearer APP_TOKEN` ister. CLI için Bearer yolu her
+   zaman çalışır.
 10. Önizleme web tabanlıdır; kurgu sayfası `seekTo(saniye)` gibi zaman çizelgesi
     kontrolü sunmalıdır. Her düzeltme yeni sürüm: `versions/v1`, `v2`, ...
 11. Durum değişikliklerini `job_events` tablosuna append-only yaz.
-12. Bu adımın kapsamı dışındakiler (telefon arayüzü, Gemini/TTS/render/sosyal
-    medya, gerçek OpenCode adaptörü) ancak açıkça istenirse eklenir.
+12. Bu adımın kapsamı dışındakiler (Gemini/TTS/render/sosyal medya, gerçek
+    OpenCode adaptörü) ancak açıkça istenirse eklenir.
+13. Sunucu varsayılan olarak `127.0.0.1` dinler. Varsayılan `APP_TOKEN` veya
+    `APP_PASSWORD` ile loopback dışına bağlanma reddedilir. Telefon erişimi
+    Tailscale Serve ile yapılır; Funnel (herkese açık internet) kullanılmaz.
+14. PWA service worker yalnızca uygulama kabuğunu önbelleğe alır. `/jobs`,
+    `/settings`, `/auth` ve `/health` istekleri asla önbelleğe alınmaz.
+15. Şifre ve token loglanmaz. Giriş karşılaştırması zamanlama saldırısına
+    dayanıklı olmalıdır.
 
 ## Kod stili
 
@@ -47,9 +56,11 @@ Ayrıntılar:
 - `strict` ve `noUncheckedIndexedAccess` açık; `any` kullanma, gerekirse dar tip
   veya `unknown` tercih et.
 - Fastify 5, yerleşik `node:sqlite` (`DatabaseSync`), Vitest.
+- Frontend: Vite + Preact, `web/` altında; çıktı `web/dist`, aynı sunucudan
+  servis edilir. Ayrı backend sunucusu yok.
 - Fonksiyonlar küçük ve tek sorumluluklu olsun. Veritabanı erişimi `src/db` ve
   `src/jobs/repo.ts`, iş kuralları `src/jobs/service.ts`, orkestrasyon
-  `src/worker/worker.ts` içinde kalsın.
+  `src/worker/worker.ts`, kimlik doğrulama `src/auth/` içinde kalsın.
 - Kullanıcıya görünen metinler Türkçe; tanımlayıcılar İngilizce.
 - **Yorum ekleme.** Kod kendi kendini açıklamalı; açıklama gerekiyorsa dokümana
   yaz.
@@ -58,13 +69,17 @@ Ayrıntılar:
 ## Komutlar
 
 ```bash
-npm install          # bağımlılıklar
-npm run dev          # geliştirme sunucusu (izleme modunda)
-npm start            # sunucu (tek sefer)
-npm test             # vitest
-npm run typecheck    # tsc --noEmit
-npm run demo         # sahte job + yeniden başlatma demosu
-npm run cli -- list  # CLI
+npm install           # bağımlılıklar (web workspace dahil)
+npm run dev           # web'i derler + sunucu (izleme modunda)
+npm run dev:web       # sadece Vite geliştirme sunucusu
+npm start             # sunucu (tek sefer)
+npm run build         # web derle + tip kontrolü
+npm run build:web     # web/dist üret
+npm test              # web derle + vitest
+npm run typecheck     # sunucu + web tip kontrolü
+npm run demo          # sahte job + yeniden başlatma demosu
+npm run cli -- list   # CLI
+node scripts/generate-icons.mjs  # PWA ikonlarını yeniden üret
 ```
 
 ## Bitirmeden önce

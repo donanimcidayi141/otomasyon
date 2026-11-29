@@ -84,3 +84,68 @@ gerektirmemesi için anahtar/değer olarak tasarlandı. `defaultAgent` ve
 
 Kod tanımlayıcıları İngilizce, kullanıcıya görünen metinler, dokümanlar ve commit
 mesajları Türkçedir. Telefon arayüzü ileride Türkçe olacaktır.
+
+## D14 — Frontend: Vite + Preact
+
+Telefon arayüzü için Vite + Preact seçildi. Preact, React-benzeri geliştirme
+deneyimini küçük paket boyutuyla sunar (derlenmiş JS ~25 kB) ve bu ekranlar için
+fazlasıyla yeterlidir. Vite hızlı derleme ve hashed statik çıktı verir. Ayrı
+sunucu yok: `web/dist` çıktısı Fastify tarafından aynı porttan servis edilir.
+`npm run dev` web'i bir kez derleyip sunucuyu izleme modunda başlatır; arayüz
+değişikliklerinde yeniden derleme gerekir.
+
+## D15 — Oturum: veritabanında token, çerezde yalnızca token
+
+Oturumlar `sessions` tablosunda tutulur. Çerezde rastgele 32 baytlık token taşınır;
+veritabanında token'ın SHA-256 özeti saklanır. Basitlik ve iptal edilebilirlik için
+imzalı/JWT çerez yerine sunucu tarafı oturum tercih edildi. Çerez `HttpOnly`,
+`SameSite=Strict`, `Path=/`; HTTPS isteklerinde `Secure` olarak işaretlenir.
+Süre `SESSION_TTL_DAYS` ile ayarlanır, varsayılan 30 gündür.
+
+## D16 — Giriş hız sınırı: IP başına artan bekleme
+
+Harici bir hız sınırı katmanı kurmak yerine süreç içi bellek tabanlı bir limiter
+kullanıldı. Her başarısız denemede bekleme süresi 1 saniyeden başlayıp ikiye
+katlanır (üst sınır 5 dakika); süre dolmadan gelen istekler `429` ve `Retry-After`
+alır. Başarılı giriş sayacı sıfırlar. Sunucu yeniden başlarsa sayaç sıfırlanır;
+bu yerel tek kullanıcılı senaryo için kabul edilebilir basitliktir.
+
+## D17 — Varsayılan kimlik bilgileriyle dışa bağlanma reddedilir
+
+`npm run dev` ek ayarsız çalışsın diye `APP_TOKEN` ve `APP_PASSWORD` için
+varsayılan geliştirme değerleri vardır. Bu değerler yalnızca loopback için
+güvenlidir. Bu yüzden `HOST` loopback dışına ayarlanmışsa ve varsayılan
+token/şifreden biri hâlâ kullanılıyorsa sunucu açılmadan hata verir. Amaç, yanlışlıkla
+zayıf bir kimlik bilgisiyle ağa açılmayı engellemektir.
+
+## D18 — Varsayılan bağlanma adresi 127.0.0.1
+
+Sunucu varsayılan olarak yalnızca bu PC'yi dinler. Telefon erişimi Tailscale Serve
+ile tailnet içinde HTTPS'e çevrilir. Böylece sunucu doğrudan internete veya yerel
+ağa açılmaz.
+
+## D19 — Service worker yalnızca kabuğu önbelleğe alır
+
+`sw.js`, `/jobs`, `/settings`, `/auth` ve `/health` yollarını açıkça ağ-only
+bırakır; bu istekler için `respondWith` çağrılmaz ve hiçbir cache'e yazılmaz. Diğer
+same-origin GET istekleri (HTML, JS, CSS, ikon) cache-first/network-fallback ile
+önbelleğe alınır. Navigasyon isteğinde ağ başarısızsa önbellekteki `/` döner.
+Böylece job verisi ve kimlik istekleri asla bayat cache'ten servis edilmez.
+
+## D20 — İkonlar betikle üretilir
+
+Harici bir ikon aracı veya bağımlılık eklememek için `scripts/generate-icons.mjs`
+saf Node ile PNG üretir (zlib + PNG chunk'ları). Üretilen dosyalar depoda tutulur ki
+build ortamında ekstra adım gerekmesin. Maskable ikon ayrı üretilir.
+
+## D21 — Kimlik doğrulama iki yollu
+
+PWA oturum çerezini kullanır; CLI ve otomasyon mevcut `Authorization: Bearer
+APP_TOKEN` yolunu kullanmaya devam eder. Korumalı uçlarda iki yöntemden biri
+geçerliyse istek kabul edilir. Böylece önceki adımın CLI davranışı bozulmaz.
+
+## D22 — Tailscale Funnel kullanılmaz
+
+Yayın yalnızca `tailscale serve` ile tailnet içinde yapılır. `tailscale funnel`
+herkese açık internet erişimi sağladığı için, tek şifreye dayanan bu yerel sunucuda
+istenmeyen bir saldırı yüzeyi oluşturur. README'de bu risk açıkça yazılmıştır.

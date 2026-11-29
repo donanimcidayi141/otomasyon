@@ -6,7 +6,8 @@ servis kullanılmaz.
 
 ## Bileşenler
 
-- **Fastify sunucusu**: HTTP API. `/health` dışındaki tüm uçlar Bearer token ister.
+- **Fastify sunucusu**: HTTP API ve PWA statik dosyaları. Korumalı uçlar oturum
+  çerezi ya da Bearer token ile açılır.
 - **SQLite**: `jobs`, `job_events` ve `settings` tabloları. Yerleşik `node:sqlite`
   kullanılır.
 - **Worker**: Aşamaları sırayla çalıştıran döngü. Varsayılan olarak tek job'ı
@@ -14,6 +15,10 @@ servis kullanılmaz.
 - **Job klasörleri**: Her job'ın dosyaları `jobs/<id>/` altında tutulur.
 - **Ajan adaptörü**: Ağır işleri (animasyon, kurgu) yapan kodlama ajanıyla konuşan
   arayüz. Bu adımda yalnızca arayüz, kayıt sistemi ve sahte `dummy` adaptör vardır.
+- **PWA kabuğu**: `web/` altında Vite + Preact ile derlenen mobil arayüz. Çıktı
+  `web/dist` altındadır ve aynı Fastify sunucusundan servis edilir.
+- **Kimlik doğrulama**: `POST /auth/login` ile şifre kontrolü ve süreli oturum
+  çerezi. CLI için Bearer token yolu korunur.
 
 ## 1. Ajan adaptörü
 
@@ -124,9 +129,50 @@ Akış:
   `stage_done`, `waiting_approval`, `stage_approved`, `paused_quota`,
   `job_resumed`, `job_done`, `job_failed`, `job_cancelled`).
 - `settings`: anahtar/değer. `defaultAgent` ve `defaultModel`.
+- `sessions`: oturum çerezlerinin SHA-256 özeti, oluşturulma ve sona erme
+  zamanları.
+
+## 6. Telefon PWA kabuğu
+
+Telefon arayüzü ayrı bir sunucu değildir. Vite + Preact ile derlenen statik
+dosyalar `web/dist` altına çıkar ve Fastify aynı porttan servis eder. Arayüz
+mobil öncelikli, koyu/açık temalı ve büyük dokunma alanlarıyla tasarlanır;
+`env(safe-area-inset-*)` ile çentik payı bırakılır.
+
+PWA üç parçadan oluşur:
+
+- `manifest.webmanifest`: ad, ikonlar, `standalone` görünüm, tema rengi.
+- Service worker (`sw.js`): yalnızca uygulama kabuğunu önbelleğe alır. `/jobs`,
+  `/settings`, `/auth` ve `/health` yolları açıkça ağ-only bırakılır; API ve job
+  verisi asla önbelleğe alınmaz.
+- İkonlar: `scripts/generate-icons.mjs` ile üretilen PNG'ler.
+
+Sunucuya ulaşılamadığında arayüz "PC'ye ulaşılamıyor" ekranı gösterir. Ana ekran
+`/health` uçunu 10 saniyede bir, iş listesini 5 saniyede bir yeniler.
+
+## 7. Kimlik doğrulama ve güvenlik
+
+- Şifre `APP_PASSWORD` ortam değişkeninden gelir. Karşılaştırma, iki değerin
+  SHA-256 özeti üzerinden `timingSafeEqual` ile yapılır.
+- Başarılı giriş `sessions` tablosuna rastgele bir token yazar; çerez yalnızca
+  token'ı taşır (`HttpOnly`, `SameSite=Strict`, `Path=/`, `Max-Age`). Süre
+  `SESSION_TTL_DAYS` (varsayılan 30 gün) ile ayarlanır. HTTPS isteklerinde çerez
+  `Secure` olur.
+- Başarısız girişler IP başına sayılır; her denemede bekleme süresi katlanarak
+  artar (üst sınır 5 dakika) ve limit aşılınca `429` döner.
+- `/health`, `/auth/login`, `/auth/me`, `/auth/logout` ve statik dosyalar açıktır;
+  `/jobs` ve `/settings` korumalıdır.
+- Sunucu varsayılan olarak `127.0.0.1` dinler. `HOST` ile değiştirilebilir ancak
+  varsayılan `APP_TOKEN` veya `APP_PASSWORD` kullanılıyorsa loopback dışına
+  bağlanma reddedilir.
+- Dış erişim `tailscale serve` ile tailnet içinde HTTPS olarak sağlanır; Funnel
+  (herkese açık internet) kullanılmaz.
+- CSP, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` ve
+  `Permissions-Policy` her yanıta eklenir.
 
 ## Bu adımda olmayanlar
 
-Telefon arayüzü, Gemini/model çağrıları, TTS, animasyon, render, sosyal medya
-entegrasyonları ve gerçek OpenCode adaptörü sonraki adımlarda eklenecek. Bu adım
-yalnızca iskelet ve sahte aşamalardır.
+Gemini/model çağrıları, TTS, görsel/animation/render üretimi, sosyal medya
+entegrasyonları ve gerçek OpenCode adaptörü sonraki adımlarda eklenecek. Ayrıntılı
+iş başlatma ve kurgu/onay ekranları da kapsam dışıdır; bu adımda yalnızca kabuk ve
+temel işlemler vardır.
