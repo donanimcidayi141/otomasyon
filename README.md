@@ -6,7 +6,7 @@ worker'ı ve sahte (henüz uygulanmamış) aşamalar vardır.
 
 ## Gereksinimler
 
-- Node.js **22.5+** (yerleşik `node:sqlite` için). Geliştirme Node 26 / Linux'ta yapıldı.
+- Node.js **22.13+** (yerleşik `node:sqlite` flagsiz kullanılabilsin diye). Geliştirme Node 26 / Linux'ta yapıldı.
 - Windows, macOS ve Linux'ta çalışır. Kurulum için ekstra C++ derleyicisi gerekmez.
 
 ## Kurulum
