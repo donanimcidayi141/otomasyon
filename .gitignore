@@ -1,0 +1,13 @@
+node_modules/
+dist/
+coverage/
+
+# Veri ve sırlar asla commit edilmez
+data/
+.env
+.env.*
+!.env.example
+
+*.log
+.DS_Store
+Thumbs.db

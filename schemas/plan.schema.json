@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://localhost/schemas/plan.schema.json",
+  "title": "Sahne planı (plan.json)",
+  "description": "Bir video job'ının ortak dilidir. Ajanlar ve sunucu bu şemayı kullanır.",
+  "type": "object",
+  "required": ["version", "scenes"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "scenes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["scene", "text"],
+        "additionalProperties": false,
+        "properties": {
+          "scene": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Sahne numarası"
+          },
+          "text": {
+            "type": "string",
+            "description": "Sahnenin anlatım / diyalog metni"
+          },
+          "audio": {
+            "type": ["string", "null"],
+            "description": "assets/audio içindeki ses dosyasının yolu ya da adı"
+          },
+          "image": {
+            "type": ["string", "null"],
+            "description": "assets/images içindeki görsel dosyasının yolu ya da adı"
+          },
+          "autoGenerateImage": {
+            "type": "boolean",
+            "default": false,
+            "description": "true ise görsel otomatik üretilecek"
+          },
+          "durationSeconds": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Sahnenin tahmini süresi (saniye)"
+          },
+          "notes": {
+            "type": "string",
+            "description": "Sahneye özel notlar"
+          }
+        }
+      }
+    }
+  }
+}
