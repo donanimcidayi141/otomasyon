@@ -16,13 +16,27 @@ export function makeTempDir(): TempDir {
   };
 }
 
+export const TEST_TOKEN = "test-token";
+export const TEST_PASSWORD = "test-password";
+
 export function testConfig(dataDir: string): AppConfig {
   return {
     port: 0,
+    host: "127.0.0.1",
     dataDir,
-    appToken: "test-token",
+    appToken: TEST_TOKEN,
     usingDefaultToken: false,
+    appPassword: TEST_PASSWORD,
+    usingDefaultPassword: false,
+    sessionTtlDays: 30,
   };
 }
 
-export const AUTH = { authorization: "Bearer test-token" };
+export const AUTH = { authorization: `Bearer ${TEST_TOKEN}` };
+
+export function sessionCookieFrom(headers: Record<string, unknown>): string {
+  const raw = headers["set-cookie"];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== "string") return "";
+  return value.split(";")[0] ?? "";
+}
