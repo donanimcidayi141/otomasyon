@@ -1,9 +1,24 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { timingSafeEqual } from "node:crypto";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
+import fastifyStatic from "@fastify/static";
 import type { AgentRegistry } from "../agent/registry.js";
 import type { AppConfig } from "../config.js";
 import type { Db } from "../db/database.js";
 import { getSettings, putSettings } from "../db/settings.js";
+import {
+  clearSessionCookie,
+  createSession,
+  deleteSession,
+  deleteExpiredSessions,
+  getSessionToken,
+  isSessionValid,
+  passwordMatches,
+  sessionCookie,
+} from "../auth/sessions.js";
+import { LoginRateLimiter } from "../auth/rateLimit.js";
 import { listEvents } from "../jobs/events.js";
 import { listJobs } from "../jobs/repo.js";
 import {
@@ -23,6 +38,37 @@ export interface BuildAppOptions {
   registry: AgentRegistry;
   stageKeys?: string[];
   logger?: boolean;
+  rateLimiter?: LoginRateLimiter;
+  webRoot?: string;
+}
+
+const PROTECTED_PREFIXES = ["/jobs", "/settings"];
+const PUBLIC_PATHS = new Set(["/health", "/auth/login", "/auth/me", "/auth/logout"]);
+
+const SECURITY_HEADERS: Record<string, string> = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Content-Security-Policy": [
+    "default-src 'self'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "img-src 'self' data: blob:",
+    "style-src 'self' 'unsafe-inline'",
+    "script-src 'self'",
+    "connect-src 'self'",
+    "manifest-src 'self'",
+    "worker-src 'self'",
+  ].join("; "),
+};
+
+function defaultWebRoot(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(here, "../../web/dist");
 }
 
 function bearerMatches(header: string | undefined, token: string): boolean {
@@ -40,15 +86,46 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function wantsSecureCookie(reply: FastifyReply): boolean {
+  const forwarded = reply.request.headers["x-forwarded-proto"];
+  const proto = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  return reply.request.protocol === "https" || proto === "https";
+}
+
+function isProtected(path: string): boolean {
+  return PROTECTED_PREFIXES.some(
+    (prefix) => path === prefix || path.startsWith(`${prefix}/`),
+  );
+}
+
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const { config, db, registry } = options;
   const stageKeys = options.stageKeys ?? [...STAGE_KEYS];
-  const app = Fastify({ logger: options.logger ?? false });
+  const rateLimiter = options.rateLimiter ?? new LoginRateLimiter();
+  const webRoot = options.webRoot ?? defaultWebRoot();
+  const app = Fastify({ logger: options.logger ?? false, trustProxy: true });
+
+  deleteExpiredSessions(db);
+
+  app.addHook("onSend", async (_request, reply) => {
+    for (const [key, value] of Object.entries(SECURITY_HEADERS)) {
+      reply.header(key, value);
+    }
+  });
+
+  function isAuthenticated(
+    headers: { authorization?: string; cookie?: string },
+  ): boolean {
+    if (bearerMatches(headers.authorization, config.appToken)) return true;
+    const token = getSessionToken(headers.cookie);
+    return token !== null && isSessionValid(db, token);
+  }
 
   app.addHook("onRequest", async (request, reply) => {
-    const path = request.url.split("?")[0];
-    if (path === "/health") return;
-    if (!bearerMatches(request.headers.authorization, config.appToken)) {
+    const path = request.url.split("?")[0] ?? request.url;
+    if (PUBLIC_PATHS.has(path)) return;
+    if (!isProtected(path)) return;
+    if (!isAuthenticated(request.headers)) {
       return reply.code(401).send({ error: "Yetkisiz istek" });
     }
   });
@@ -68,6 +145,49 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     status: "ok",
     time: new Date().toISOString(),
   }));
+
+  app.get("/auth/me", async (request) => ({
+    authenticated: isAuthenticated(request.headers),
+  }));
+
+  app.post("/auth/login", async (request, reply) => {
+    const ip = request.ip;
+    const decision = rateLimiter.check(ip);
+    if (!decision.allowed) {
+      reply.header("Retry-After", String(decision.retryAfterSeconds));
+      return reply.code(429).send({
+        error: "Çok fazla başarısız deneme. Lütfen bekleyin.",
+        retryAfterSeconds: decision.retryAfterSeconds,
+      });
+    }
+
+    const body = isRecord(request.body) ? request.body : {};
+    const password = typeof body.password === "string" ? body.password : "";
+    if (!passwordMatches(password, config.appPassword)) {
+      const failure = rateLimiter.recordFailure(ip);
+      reply.header("Retry-After", String(failure.retryAfterSeconds));
+      return reply.code(401).send({ error: "Şifre hatalı" });
+    }
+
+    rateLimiter.reset(ip);
+    const session = createSession(db, config.sessionTtlDays);
+    reply.header(
+      "Set-Cookie",
+      sessionCookie(
+        session.token,
+        session.maxAgeSeconds,
+        wantsSecureCookie(reply),
+      ),
+    );
+    return { ok: true, expiresAt: session.expiresAt };
+  });
+
+  app.post("/auth/logout", async (request, reply) => {
+    const token = getSessionToken(request.headers.cookie);
+    if (token) deleteSession(db, token);
+    reply.header("Set-Cookie", clearSessionCookie(wantsSecureCookie(reply)));
+    return { ok: true };
+  });
 
   app.post("/jobs", async (request, reply) => {
     const body = isRecord(request.body) ? request.body : {};
@@ -155,6 +275,15 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     const settings = putSettings(db, patch);
     return { settings };
   });
+
+  if (fs.existsSync(webRoot)) {
+    app.register(fastifyStatic, { root: webRoot, wildcard: true });
+  } else {
+    app.get("/", async (_request, reply) => {
+      reply.type("text/plain; charset=utf-8");
+      return "Web arayüzü derlenmemiş. npm run build:web çalıştırın.";
+    });
+  }
 
   return app;
 }

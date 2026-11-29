@@ -1,14 +1,22 @@
 import { createDefaultAgentRegistry } from "../agent/index.js";
-import { databasePath, loadConfig } from "../config.js";
+import { assertSafeBinding, databasePath, loadConfig } from "../config.js";
 import { openDatabase } from "../db/database.js";
 import { Worker } from "../worker/worker.js";
 import { buildApp } from "./app.js";
 
 async function main(): Promise<void> {
   const config = loadConfig();
+  assertSafeBinding(config);
+
   if (config.usingDefaultToken) {
     console.warn(
       "[uyarı] APP_TOKEN ayarlanmadı, varsayılan geliştirme token'ı kullanılıyor. " +
+        "Bunu .env içinde değiştirin.",
+    );
+  }
+  if (config.usingDefaultPassword) {
+    console.warn(
+      "[uyarı] APP_PASSWORD ayarlanmadı, varsayılan geliştirme şifresi kullanılıyor. " +
         "Bunu .env içinde değiştirin.",
     );
   }
@@ -31,14 +39,17 @@ async function main(): Promise<void> {
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
-  await app.listen({ port: config.port, host: "0.0.0.0" });
+  await app.listen({ port: config.port, host: config.host });
   app.log.info(
-    { dataDir: config.dataDir },
+    { dataDir: config.dataDir, host: config.host, port: config.port },
     "Video otomasyon sunucusu hazır",
   );
 }
 
 main().catch((error: unknown) => {
-  console.error("Sunucu başlatılamadı:", error);
+  console.error(
+    "Sunucu başlatılamadı:",
+    error instanceof Error ? error.message : error,
+  );
   process.exit(1);
 });
