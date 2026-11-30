@@ -80,6 +80,19 @@ Ayrıntılar:
 25. Testlerde TTS sağlayıcıları ve ffmpeg çağrıları taklit edilir
     (`tests/fakeAudio.ts`); gerçek ağa çıkılmaz. ffmpeg entegrasyon testi araç
     yoksa atlanır.
+26. Görseller `sharp` ile İÇERİĞE göre doğrulanır (uzantıya güvenilmez); SVG
+    reddedilir. EXIF yönü uygulanır ve tüm metaveri (GPS dahil) silinir. Saklanan
+    üç sürüm de (original/normalized/thumb) sanitize edilir.
+27. Görsel piksel sınırı (`MAX_IMAGE_MEGAPIXELS`, varsayılan 100) ve dosya boyutu
+    sınırı (`MAX_IMAGE_UPLOAD_MB`, varsayılan 50) uygulanır; path traversal
+    reddedilir.
+28. `visuals` aşaması görsel ÜRETMEZ: `user` kaynağı doğrular, `auto` ve
+    `animation_2_5d` sahneleri `pending_animation=true` yapar. Eksik kullanıcı
+    görseli onayla 2.5D'ye düşer. Manifest `assets/visuals.manifest.json`.
+29. Kırpma/kenar doldurma kararı verilmez; yalnızca `fit_status`
+    (`uyumlu`/`farklı oran`) hesaplanır ve kurgu aşamasına bırakılır.
+30. İş bağımsız kütüphane `library/characters/<ad>/` ve `library/backgrounds/`
+    altındadır; `library/` commit edilmez.
 
 ## Kod stili
 
@@ -90,11 +103,13 @@ Ayrıntılar:
   Vitest.
 - Frontend: Vite + Preact, `web/` altında; çıktı `web/dist`, aynı sunucudan
   servis edilir. Ayrı backend sunucusu yok.
+- Görseller: `sharp` (native, ön derlenmiş ikili `npm install` ile gelir).
 - Fonksiyonlar küçük ve tek sorumluluklu olsun. Veritabanı erişimi `src/db` ve
   `src/jobs/repo.ts`, iş kuralları `src/jobs/service.ts`, orkestrasyon
   `src/worker/worker.ts`, kimlik doğrulama `src/auth/`, Gemini ve plan mantığı
   `src/ai/`, senaryo aşaması `src/stages/scenario.ts`, ses araçları ve TTS
-  `src/audio/`, ses aşaması `src/stages/audio.ts` içinde kalsın.
+  `src/audio/`, ses aşaması `src/stages/audio.ts`, görsel işleme `src/images/`,
+  görsel aşaması `src/stages/visuals.ts` içinde kalsın.
 - Kullanıcıya görünen metinler Türkçe; tanımlayıcılar İngilizce.
 - **Yorum ekleme.** Kod kendi kendini açıklamalı; açıklama gerekiyorsa dokümana
   yaz.
@@ -118,6 +133,10 @@ npm run cli -- gemini-models  # kullanılabilir Gemini modelleri
 npm run cli -- tts-voices     # kullanılabilir TTS sesleri
 npm run cli -- tts-test "Merhaba dünya"  # gerçek ses üretimi
 npm run cli -- usage          # aylık TTS kullanımı
+npm run cli -- images list <jobId>
+npm run cli -- images assign <jobId> <sceneNo> <file>
+npm run cli -- images unassign <jobId> <sceneNo>
+npm run cli -- library list
 node scripts/generate-icons.mjs  # PWA ikonlarını yeniden üret
 ```
 

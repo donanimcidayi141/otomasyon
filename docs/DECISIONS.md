@@ -288,3 +288,71 @@ TTS önbelleği `assets/audio/cache/<sha256>.wav` olarak tutulur; anahtar
 `provider|voice|lang|text` özetidir. Aynı sahne metni ve sesiyle yeniden
 çalıştırma sentez yapmaz (kota ve zaman tasarrufu). Ayrıca aşama idempotenttir:
 `audio.duration_sec` ve dosyası olan sahneler atlanır.
+
+## D40 — Görsel işleme: `sharp`
+
+Görseller için `sharp` seçildi. Nedenleri: EXIF yönünü tek çağrıyla uygular,
+metaveriyi varsayılan olarak siler, jpeg/png/webp/heic-avif decode eder, alfa
+tespiti ve yeniden boyutlandırma sağlar ve `limitInputPixels` ile decompression
+bomb koruması sunar. ffmpeg görsel üzerinde daha sınırlı ve EXIF/metaveri
+kontrolü zahmetlidir. `sharp` native bir bağımlılıktır ama `npm install` ile
+platforma uygun ön derlenmiş ikili gelir.
+
+## D41 — "Orijinal" de sanitize edilir
+
+`assets/images/original/` tam çözünürlüğü korur ama EXIF yönü uygulanmış ve
+metaveri (konum dahil) silinmiş olarak yazılır. Ham yükleme diske kalıcı olarak
+bırakılmaz. Amaç: gizlilik (telefon fotoğraflarındaki GPS) ve tüm saklanan
+sürümlerde tutarlılık. `normalized/` en uzun kenarı 2560 px'e indirir, `thumb/`
+400 px önizleme üretir. Alfa varsa PNG, yoksa yüksek kaliteli WebP kullanılır.
+
+## D42 — SVG içerikten tespit edilip reddedilir
+
+SVG, içinde betik/XXE barındırabildiği için kabul edilmez. `sharp` bazı SVG'leri
+güvenlik nedeniyle çözemeden hata verdiğinden, dosyanın ilk 512 baytı okunup
+`<svg` ya da `<?xml ... svg` içeriyorsa doğrudan `svg` hatası döndürülür. Diğer
+biçimler `sharp` metadata'sındaki gerçek `format` ile doğrulanır; uzantıya
+güvenilmez.
+
+## D43 — Piksel sınırı (decompression bomb)
+
+`sharp`'a `limitInputPixels` olarak `MAX_IMAGE_MEGAPIXELS` (varsayılan 100 MP)
+verilir; ayrıca metadata'daki `width*height` bu sınırla karşılaştırılır. Büyük
+boyutlu ama küçük dosyalar (decompression bomb) decode edilmeden reddedilir.
+Boyut sınırı ayrıca `MAX_IMAGE_UPLOAD_MB` (varsayılan 50) ile uygulanır.
+
+## D44 — `fit_status` yalnızca bilgilendirir
+
+Hedef çerçeve plan.meta.aspectRatio'dan (9:16 veya 16:9) alınır. Görselin oranı
+%2 tolerans içindeyse `uyumlu`, değilse `farklı oran` yazılır. Kırpma ya da kenar
+doldurma kararı bu adımda verilmez; bilgiyi kurgu aşamasındaki ajan kullanır.
+
+## D45 — Manifest ayrı dosya, plan tek doğruluk kaynağı
+
+Görsel durumu `assets/visuals.manifest.json` içinde özetlenir (sahne no, kaynak,
+dosya, ölçü, ready/pending). Asıl kararlar `plan.json`'a da yazılır
+(`image.width/height/fit_status/pending_animation`); manifest plan ile her
+çalıştırmada yeniden ve tutarlı üretilen türev bir görünümdür. Aşama idempotenttir.
+
+## D46 — İş bağımsız kütüphane
+
+`library/characters/<ad>/` ve `library/backgrounds/` yapısı, job klasöründen
+bağımsız yeniden kullanılabilir görsel kütüphanesi sağlar. Plan
+`characters[].library_ref` ile kütüphaneye referans verebilir (şemaya isteğe
+bağlı, geriye uyumlu). Kütüphane adları `[A-Za-z0-9._-]+` ile sınırlanır ve path
+traversal reddedilir. `library/` commit edilmez (`.gitignore`).
+
+## D47 — Yükleme boyutu rotada ayrıca uygulanır
+
+`@fastify/multipart` global `fileSize` sınırı, ses ve görsel limitlerinin
+büyüğüne ayarlanır. Her rota kendi bayt sayacıyla gerçek sınırını uygular; görsel
+yükleme akış sırasında sayarak sınır aşılınca `413` döner ve temp dosyayı siler.
+Böylece tek global limit iki farklı sınırı yanlışlıkla gevşetmez.
+
+## D48 — Eksik kullanıcı görseli onayla 2.5D'ye düşer
+
+Ses aşamasındaki desenle aynı: `image.source = "user"` olup dosyası olmayan
+sahneler toplanır ve aşama onay yoksa `waiting_approval` döner (mesajda sahne
+numaraları). Kullanıcı onaylarsa bu sahneler `animation_2_5d` kabul edilir ve
+`pending_animation = true` yapılır; kullanıcı dosya yükleyip aşamayı yeniden
+çalıştırarak vazgeçebilir. `auto` kaynağı zaten doğrudan 2.5D bekleyen sayılır.

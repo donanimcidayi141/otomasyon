@@ -24,6 +24,8 @@ servis kullanılmaz.
   `web/dist` altındadır ve aynı Fastify sunucusundan servis edilir.
 - **Kimlik doğrulama**: `POST /auth/login` ile şifre kontrolü ve süreli oturum
   çerezi. CLI için Bearer token yolu korunur.
+- **Görsel işleme**: `src/images/`, `sharp` ile içerik doğrulama, EXIF yönü,
+  metaveri temizleme, 2560 px'e normalleştirme ve 400 px önizleme üretir.
 
 ## 1. Ajan adaptörü
 
@@ -91,14 +93,18 @@ Kök alanlar:
   dil, hedef süre, platformlar, toplam anlatım karakteri (`totalNarrationChars`).
   `short` dikey `9:16`, `long` yatay `16:9` olur. Toplam karakter sayısı TTS
   kotası planlaması için saklanır.
-- `characters[]` — `id`, ad, betimleme, tasarım promptu.
+- `characters[]` — `id`, ad, betimleme, tasarım promptu; isteğe bağlı `voice`,
+  `reference_images[]` ve `library_ref`.
 - `chapters[]` — `id`, başlık, sahne id listesi.
 - `scenes[]` — `id`, numara, bölüm id, anlatım metni, görsel betimleme, görsel
-  promptu, karakter id'leri, tahmini süre, `audio {source, file}` ve
-  `image {source, file}`.
+  promptu, karakter id'leri, isteğe bağlı `speaker`, tahmini süre,
+  `audio {source, file, ...}` ve `image {source, file, width, height, fit_status,
+  pending_animation}`.
 
 `audio.source` `user` veya `auto`; `image.source` `user`, `auto` veya
-`animation_2_5d` olabilir. Varsayılan kaynak `auto`'dur. Plan dosyası ilk
+`animation_2_5d` olabilir. Varsayılan kaynak `auto`'dur. `image.fit_status`
+`uyumlu` ya da `farklı oran`; kırpma/kenar doldurma kararı kurgu aşamasına
+bırakılır. `image.pending_animation` true ise sahne 2.5D animasyona bırakılmıştır. Plan dosyası ilk
 oluşturulduğunda boş bir iskelet yazılır; gerçek plan senaryo aşamasında üretilir.
 
 ## Aşamalar
@@ -107,15 +113,15 @@ Sıra sabittir:
 
 1. `scenario` — senaryo ve sahne planı (gerçek, Gemini; sonunda onay bekler)
 2. `audio` — seslendirme / ses üretimi (gerçek; karma user+auto)
-3. `visuals` — görsel üretimi
+3. `visuals` — görsel yükleme/doğrulama ve 2.5D işaretleme (gerçek)
 4. `matching` — ses, görsel ve sahne eşleştirme
 5. `animation` — 2.5D animasyon
 6. `editing` — kurgu
 7. `render` — önizleme sonrası render (onay ister)
 8. `publish` — YouTube, Instagram, Facebook yükleme
 
-`scenario` ve `audio` dışındaki aşamalar bu adımda hâlâ "henüz uygulanmadı"
-yazıp başarılı dönen sahtelerdir. Bir aşama üç sonuçtan birini döndürür: `done` (tamam),
+`scenario`, `audio` ve `visuals` dışındaki aşamalar bu adımda hâlâ
+"henüz uygulanmadı" yazıp başarılı dönen sahtelerdir. Bir aşama üç sonuçtan birini döndürür: `done` (tamam),
 `waiting_approval` (onay bekliyor), `paused_quota` (kota doldu). Ajan kotası hata
 olarak fırlatılırsa worker bunu da `paused_quota` durumuna çevirir.
 
@@ -242,6 +248,86 @@ idempotenttir: dosyası ve süresi olan sahneler atlanır.
 `plan.json` içine her sahne için `duration_sec`, `provider`, `timings_file` ve
 `meta.totalDurationSeconds` yazılır. `short` videoda toplam 60 sn'yi aşarsa olaya
 uyarı yazılır (engellenmez).
+
+## 10. Görseller (visuals) aşaması
+
+Her sahnenin görseli iki yoldan biriyle hazırlanır:
+
+- `image.source = "user"`: kullanıcının yüklediği görsel (Google Flow, telefon ya
+  da başka kaynak). Dosya doğrulanır ve "hazır" işaretlenir.
+- `image.source = "auto"` ya da `"animation_2_5d"`: dosya aranmaz; sahne 8.
+  adımdaki 2.5D animasyona bırakılır (`pending_animation = true`).
+
+Bu adımda görsel **üretilmez**; yalnızca yükleme, doğrulama, normalleştirme ve
+işaretleme vardır. İki kaynak aynı videoda karışabilir.
+
+### Klasör yapısı
+
+```
+jobs/<id>/assets/images/
+  original/<file>      EXIF yönü uygulanmış, metaveri silinmiş tam çözünürlük
+  normalized/<file>    en uzun kenar 2560 px, sRGB, png (alfa) / webp (alfa yok)
+  thumb/<file>         en uzun kenar 400 px liste önizlemesi
+  index.json           yüklenenlerin listesi ve ölçüleri
+jobs/<id>/assets/characters/<charId>/...   karakter referans görselleri
+library/characters/<ad>/...                iş bağımsız kütüphane
+library/backgrounds/                       arka plan kütüphanesi (yer tutucu)
+```
+
+### Doğrulama ve gizlilik
+
+- İçerik `sharp` ile gerçek biçimine göre doğrulanır (uzantıya güvenilmez).
+  Kabul: jpeg, png, webp, heic/heif (sharp decode edebiliyorsa), avif.
+- SVG **reddedilir** (içinde betik olabilir); imza içerikten tespit edilir.
+- Piksel sınırı (varsayılan 100 MP) aşılırsa decompression bomb olarak reddedilir.
+- Dosya boyutu sınırı varsayılan 50 MB (`MAX_IMAGE_UPLOAD_MB`).
+- EXIF yönü uygulanır, ardından **tüm metaveri (konum dahil) silinir**. Saklanan
+  üç sürüm de sanitize edilmiştir; ham dosya diskte tutulmaz.
+- `fit_status` hedef çerçeveye (9:16 veya 16:9) göre `uyumlu` / `farklı oran`
+  olarak hesaplanır; kırpma/kenar doldurma kurgu aşamasına bırakılır.
+
+### Aşama ve manifest
+
+`visuals` aşaması kaynak `user` olup dosyası eksik sahneleri toplar; eksik varsa
+ve onay yoksa `waiting_approval` döner ve sahne numaralarını mesajda yazar. Onay
+gelince bu sahneler `animation_2_5d` kabul edilir ve `pending_animation=true`
+yapılır. Kaynak `auto`/`animation_2_5d` olan sahneler doğrudan bekleyen sayılır.
+
+Çıktı `assets/visuals.manifest.json`:
+
+```json
+{
+  "version": 1,
+  "updatedAt": "...",
+  "videoType": "short",
+  "targetAspect": "9:16",
+  "ready": 1,
+  "pending": 2,
+  "scenes": [
+    { "no": 1, "id": "sahne-1", "source": "user", "file": "img-....webp",
+      "width": 1080, "height": 1920, "fitStatus": "uyumlu", "status": "ready" },
+    { "no": 2, "id": "sahne-2", "source": "animation_2_5d", "file": null,
+      "width": null, "height": null, "fitStatus": null, "status": "pending_animation" }
+  ]
+}
+```
+
+Aşama idempotenttir: her çalıştırmada plan ve manifest aynı kurallarla yeniden
+hesaplanır. Aynı dosya birden çok sahneye atanabilir.
+
+### API
+
+- `POST /jobs/:id/images/upload` (multipart, çoklu)
+- `GET /jobs/:id/images`, `GET /jobs/:id/images/:file`,
+  `GET /jobs/:id/images/:file/thumb`, `DELETE /jobs/:id/images/:file`
+- `POST /jobs/:id/images/assign {scene_no, file}`,
+  `POST /jobs/:id/images/unassign {scene_no}`
+- `POST/GET/DELETE /jobs/:id/characters/:charId/images[/:file]`
+- `POST /library/characters/:name/images`, `GET /library/characters`
+- `GET /jobs/:id/visuals` — manifest
+
+Atama ve kaldırma, mevcut plan sürümleme mantığıyla eski planı
+`versions/plan.vN.json` olarak saklar.
 
 ## Bu adımda olmayanlar
 

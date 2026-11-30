@@ -43,6 +43,10 @@ reddedilir.
 | `npm run cli -- tts-voices [--provider edge] [--lang tr]` | Kullanılabilir TTS seslerini listeler |
 | `npm run cli -- tts-test "Metin" [--voice ...]` | Gerçek bir ses dosyası üretir |
 | `npm run cli -- usage` | Sağlayıcı bazında aylık karakter kullanımını gösterir |
+| `npm run cli -- images list <jobId>` | Job görsellerini listeler |
+| `npm run cli -- images assign <jobId> <sceneNo> <file>` | Görseli sahneye atar ve planı sürümler |
+| `npm run cli -- images unassign <jobId> <sceneNo>` | Sahneyi 2.5D'ye bırakır |
+| `npm run cli -- library list` | Kütüphane karakterlerini listeler |
 | `npm run cli -- list` | Job'ları listeler |
 | `npm run cli -- status <jobId>` | Bir job'ın durumunu gösterir |
 
@@ -92,6 +96,19 @@ kimlik doğrulama ister. İki yöntem geçerlidir:
 | DELETE | `/jobs/:id/audio/:file` | Ses dosyasını siler |
 | POST | `/jobs/:id/audio/assign` | `{scene_no, file}` ile sahneye ses atar |
 | POST | `/jobs/:id/audio/preview` | `{text, voice, provider?}` ile kısa örnek üretir (base64) |
+| POST | `/jobs/:id/images/upload` | Çoklu görsel yükler (multipart, varsayılan 50 MB) |
+| GET | `/jobs/:id/images` | Yüklenen görselleri (ölçü/oran/uyum) listeler |
+| GET | `/jobs/:id/images/:file` | Normalleştirilmiş görseli akışla verir |
+| GET | `/jobs/:id/images/:file/thumb` | Liste önizlemesini verir |
+| DELETE | `/jobs/:id/images/:file` | Görseli siler |
+| POST | `/jobs/:id/images/assign` | `{scene_no, file}` görseli sahneye atar |
+| POST | `/jobs/:id/images/unassign` | `{scene_no}` sahneyi 2.5D'ye bırakır |
+| GET | `/jobs/:id/visuals` | Görsel manifestini döndürür |
+| POST | `/jobs/:id/characters/:charId/images` | Karakter referans görseli yükler |
+| GET | `/jobs/:id/characters/:charId/images` | Karakter görsellerini listeler |
+| DELETE | `/jobs/:id/characters/:charId/images/:file` | Karakter görselini siler |
+| POST | `/library/characters/:name/images` | Kütüphaneye karakter görseli ekler |
+| GET | `/library/characters` | Kütüphane karakterlerini listeler |
 | GET | `/usage` | Sağlayıcı bazında aylık kullanım/limit/kalan |
 | GET | `/settings` | `defaultAgent`, `defaultModel`, `scenarioPrompt`, `ttsChain`, `defaultVoice`, `googleTtsEnabled`, `googleMonthlyCap` |
 | PUT | `/settings` | Ayarları günceller |
@@ -195,6 +212,46 @@ Ses aşaması bitince `plan.json` güncellenir: her sahnede `audio.{source, file
 duration_sec, provider, timings_file}`, `meta.totalDurationSeconds`. `short`
 videoda toplam 60 sn'yi aşarsa olaya uyarı yazılır (engellenmez).
 
+## Görseller (visuals aşaması)
+
+Görsel aşaması her sahnenin görselini hazırlar; görsel **üretmez**. `sharp`
+kullanılır (native bağımlılık olarak `npm install` ile gelir; sistemde ek araç
+gerekmez).
+
+Kaynaklar:
+
+- `image.source = "user"`: kullanıcının yüklediği görsel doğrulanır ve hazır
+  işaretlenir.
+- `image.source = "auto"` ya da `"animation_2_5d"`: dosya aranmaz; sahne 2.5D
+  animasyona bırakılır (`pending_animation = true`).
+
+Yükleme ve gizlilik:
+
+- İçerik uzantıya göre değil, gerçek biçimine göre doğrulanır (jpeg/png/webp/
+  heic-heif/avif; SVG reddedilir).
+- EXIF yönü uygulanır; **tüm metaveri (GPS dahil) silinir**. Saklanan üç sürüm de
+  sanitize edilmiştir.
+- Piksel sınırı varsayılan 100 MP, dosya boyutu 50 MB'dir
+  (`MAX_IMAGE_MEGAPIXELS`, `MAX_IMAGE_UPLOAD_MB`).
+- Her görsel için `original/` (tam çözünürlük), `normalized/` (en uzun kenar
+  2560 px) ve `thumb/` (400 px) üretilir. Alfa korunur (PNG), yoksa yüksek
+  kaliteli WebP kullanılır.
+
+Klasörler:
+
+```
+jobs/<id>/assets/images/{original,normalized,thumb}/ + index.json
+jobs/<id>/assets/characters/<charId>/...
+jobs/<id>/assets/visuals.manifest.json
+library/characters/<ad>/...
+library/backgrounds/
+```
+
+Karma kullanım desteklenir: bir sahnede yüklenmiş görsel, diğerlerinde 2.5D.
+Kaynak `user` olup dosyası eksik sahneler onaya sunulur; onaylanırsa o sahneler
+`animation_2_5d` olur. Manifest sahne no, kaynak, dosya, ölçü ve durum
+(`ready` / `pending_animation`) taşır.
+
 ## Telefondan güvenli bağlantı (Tailscale)
 
 Sunucu varsayılan olarak **yalnızca `127.0.0.1`** adresini dinler ve internete
@@ -257,8 +314,15 @@ jobs/<id>/
   assets/
     audio/
     images/
+      original/   normalized/   thumb/
+      index.json
+    characters/<charId>/
+    visuals.manifest.json
   output/
   versions/
+library/
+  characters/<ad>/
+  backgrounds/
 ```
 
 `plan.json` şeması `schemas/plan.schema.json` dosyasındadır. Aşama sırası:
@@ -269,7 +333,8 @@ ister, şemaya göre doğrular (en fazla 2 onarım denemesi) ve `plan.json` yaza
 Ardından job **onay bekler**. Planı `GET/PUT /jobs/:id/plan` ile inceleyip
 düzenleyebilir, `POST /jobs/:id/approve` ile sonraki aşamaya geçebilirsiniz.
 
-Diğer aşamalar (ses, görsel, eşleştirme, animasyon, kurgu, render, yayın) hâlâ
+Ses (`audio`) ve görsel (`visuals`) aşamaları da gerçektir (yukarıdaki bölümler).
+Diğer aşamalar (eşleştirme, animasyon, kurgu, render, yayın) hâlâ
 sahtedir: `output/stage-<ad>.md` dosyasına "Bu aşama henüz uygulanmadı." yazar ve
 başarılı döner. `render` aşaması ayrıca kullanıcı onayı ister.
 
