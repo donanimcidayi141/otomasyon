@@ -43,6 +43,11 @@ export function testConfig(dataDir: string): AppConfig {
     ffmpegPath: "ffmpeg",
     ffprobePath: "ffprobe",
     audioSampleRate: 48_000,
+    maxImageUploadBytes: 50 * 1024 * 1024,
+    maxImagePixels: 100_000_000,
+    imageMaxEdge: 2560,
+    imageThumbEdge: 400,
+    libraryRoot: dataDir + "/library",
   };
 }
 
