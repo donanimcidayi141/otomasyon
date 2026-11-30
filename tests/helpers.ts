@@ -29,6 +29,8 @@ export function testConfig(dataDir: string): AppConfig {
     appPassword: TEST_PASSWORD,
     usingDefaultPassword: false,
     sessionTtlDays: 30,
+    geminiApiKey: "",
+    geminiModel: "",
   };
 }
 
