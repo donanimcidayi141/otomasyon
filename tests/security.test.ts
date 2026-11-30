@@ -7,13 +7,22 @@ import { buildApp, resolveClientIp } from "../src/server/app.js";
 import { makeTempDir, testConfig, TEST_PASSWORD, type TempDir } from "./helpers.js";
 
 describe("İstemci IP çözümleme", () => {
-  it("loopback'ten gelen isteklerde X-Forwarded-For kullanır", () => {
+  it("loopback'te güvenilir proxy'nin eklediği son X-Forwarded-For değerini kullanır", () => {
     expect(resolveClientIp("127.0.0.1", "203.0.113.5, 10.0.0.1")).toBe(
-      "203.0.113.5",
+      "10.0.0.1",
     );
     expect(resolveClientIp("::1", "198.51.100.7")).toBe("198.51.100.7");
     expect(resolveClientIp("::ffff:127.0.0.1", "198.51.100.8")).toBe(
       "198.51.100.8",
+    );
+  });
+
+  it("istemcinin eklediği sahte ilk değeri yok sayar", () => {
+    expect(resolveClientIp("127.0.0.1", "1.2.3.4, 203.0.113.9")).toBe(
+      "203.0.113.9",
+    );
+    expect(resolveClientIp("127.0.0.1", "sahte, 198.51.100.20")).toBe(
+      "198.51.100.20",
     );
   });
 

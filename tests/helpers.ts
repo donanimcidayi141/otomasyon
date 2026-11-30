@@ -31,6 +31,18 @@ export function testConfig(dataDir: string): AppConfig {
     sessionTtlDays: 30,
     geminiApiKey: "",
     geminiModel: "",
+    googleTtsApiKey: "",
+    googleTtsEnabled: false,
+    googleTtsMonthlyCap: 800_000,
+    piperBin: "",
+    piperModel: "",
+    edgeTtsPython: "python3",
+    edgeTtsBin: "",
+    maxUploadBytes: 200 * 1024 * 1024,
+    trimSilence: false,
+    ffmpegPath: "ffmpeg",
+    ffprobePath: "ffprobe",
+    audioSampleRate: 48_000,
   };
 }
 
