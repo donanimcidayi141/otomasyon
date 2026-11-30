@@ -15,6 +15,11 @@ servis kullanılmaz.
 - **Job klasörleri**: Her job'ın dosyaları `jobs/<id>/` altında tutulur.
 - **Ajan adaptörü**: Ağır işleri (animasyon, kurgu) yapan kodlama ajanıyla konuşan
   arayüz. Bu adımda yalnızca arayüz, kayıt sistemi ve sahte `dummy` adaptör vardır.
+- **Gemini istemcisi**: `src/ai/gemini.ts`, düz `fetch` ile Gemini REST API'sini
+  kullanır. JSON modu, zaman aşımı, artan beklemeli yeniden deneme, token sayacı
+  ve 429/kota durumunda `AgentQuotaError` üretir.
+- **Prompt şablonları**: `prompts/` altında sürümlenmiş Markdown dosyaları;
+  `prompts/user/` ile kullanıcı kendi şablonunu geçebilir.
 - **PWA kabuğu**: `web/` altında Vite + Preact ile derlenen mobil arayüz. Çıktı
   `web/dist` altındadır ve aynı Fastify sunucusundan servis edilir.
 - **Kimlik doğrulama**: `POST /auth/login` ile şifre kontrolü ve süreli oturum
@@ -79,21 +84,28 @@ PC kapanıp açılınca işler kaldığı yerden devam etmelidir. Bunun için:
 ## 5. Ortak dil: plan.json
 
 Sahne planı `plan.json` dosyasıdır. Şema `schemas/plan.schema.json` içindedir.
-Her sahne şunları taşır:
+Kök alanlar:
 
-- sahne numarası (`scene`),
-- metin (`text`),
-- ses dosyası (`audio`),
-- görsel dosyası (`image`) veya otomatik üretim işareti (`autoGenerateImage`),
-- isteğe bağlı süre ve notlar.
+- `version` — plan sürümü,
+- `meta` — başlık, video türü (`short`/`long`), en-boy oranı (`9:16`/`16:9`),
+  dil, hedef süre, platformlar, toplam anlatım karakteri (`totalNarrationChars`).
+  `short` dikey `9:16`, `long` yatay `16:9` olur. Toplam karakter sayısı TTS
+  kotası planlaması için saklanır.
+- `characters[]` — `id`, ad, betimleme, tasarım promptu.
+- `chapters[]` — `id`, başlık, sahne id listesi.
+- `scenes[]` — `id`, numara, bölüm id, anlatım metni, görsel betimleme, görsel
+  promptu, karakter id'leri, tahmini süre, `audio {source, file}` ve
+  `image {source, file}`.
 
-Dosyanın kökünde bir `version` alanı ve `scenes` dizisi bulunur.
+`audio.source` `user` veya `auto`; `image.source` `user`, `auto` veya
+`animation_2_5d` olabilir. Varsayılan kaynak `auto`'dur. Plan dosyası ilk
+oluşturulduğunda boş bir iskelet yazılır; gerçek plan senaryo aşamasında üretilir.
 
 ## Aşamalar
 
 Sıra sabittir:
 
-1. `scenario` — senaryo ve sahne planı
+1. `scenario` — senaryo ve sahne planı (gerçek, Gemini; sonunda onay bekler)
 2. `audio` — seslendirme / ses üretimi
 3. `visuals` — görsel üretimi
 4. `matching` — ses, görsel ve sahne eşleştirme
@@ -102,10 +114,10 @@ Sıra sabittir:
 7. `render` — önizleme sonrası render (onay ister)
 8. `publish` — YouTube, Instagram, Facebook yükleme
 
-Bu adımda hepsi "henüz uygulanmadı" yazıp başarılı dönen sahte aşamalardır. Bir
-aşama üç sonuçtan birini döndürür: `done` (tamam), `waiting_approval` (onay
-bekliyor), `paused_quota` (kota doldu). Ajan kotası hata olarak fırlatılırsa worker
-bunu da `paused_quota` durumuna çevirir.
+`scenario` dışındaki aşamalar bu adımda hâlâ "henüz uygulanmadı" yazıp başarılı
+dönen sahtelerdir. Bir aşama üç sonuçtan birini döndürür: `done` (tamam),
+`waiting_approval` (onay bekliyor), `paused_quota` (kota doldu). Ajan kotası hata
+olarak fırlatılırsa worker bunu da `paused_quota` durumuna çevirir.
 
 ## Durumlar
 
@@ -169,6 +181,31 @@ Sunucuya ulaşılamadığında arayüz "PC'ye ulaşılamıyor" ekranı gösterir
   (herkese açık internet) kullanılmaz.
 - CSP, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` ve
   `Permissions-Policy` her yanıta eklenir.
+
+## 8. Senaryo aşaması (Gemini)
+
+`scenario` aşaması şu akışı izler:
+
+1. `brief.md` okunur. `<!-- input-type: idea|scenario -->` ve
+   `<!-- video-type: short|long -->` yorumları girdi türünü ve videonun yatay mı
+   dikey mi olacağını belirler.
+2. Daha önce geçerli bir plan yazıldıysa Gemini tekrar çağrılmaz; aşama
+   `waiting_approval` döner (idempotent).
+3. Girdi türü `idea` ise `scenario.default.md`, `scenario` ise
+   `scenario.user-input.md` şablonu kullanılır. İkincisi hikâyeleştirmeyi atlar.
+4. Gemini'den yapılandırılmış JSON istenir. Yanıt normalize edilir (eksik
+   id'ler, `audio`/`image` varsayılanları, en-boy oranı ve toplam anlatım
+   karakteri hesaplanır) ve şemaya göre doğrulanır.
+5. Doğrulama başarısızsa hata ve geçersiz yanıt modele geri verilerek en fazla 2
+   kez onarım istenir. Hâlâ geçersizse aşama hata fırlatır; worker job'ı `failed`
+   yapar ve neden `job_events` içine yazılır.
+6. Plan `plan.json` dosyasına yazılır ve aşama `waiting_approval` döner.
+   Kullanıcı planı `GET/PUT /jobs/:id/plan` ile inceler/düzenler. `PUT` eski
+   planı `versions/plan.vN.json` olarak saklar. Onaydan sonra aşama Gemini'yi
+   çağırmadan `done` döner.
+
+Senaryo önerisi `POST /scenario/suggest` ayrı bir hafif istektir; iş oluşturmaz,
+yalnızca başlık + özet listesi döndürür.
 
 ## Bu adımda olmayanlar
 

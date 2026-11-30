@@ -14,6 +14,7 @@ Ayrıntılar:
 - `docs/ARCHITECTURE.md` — mimari ve aşamalar
 - `docs/DECISIONS.md` — alınan kararlar ve gerekçeleri
 - `schemas/plan.schema.json` — sahne planı şeması
+- `prompts/README.md` — Gemini prompt şablonları ve override yöntemi
 
 ## Değişmez kurallar
 
@@ -49,18 +50,36 @@ Ayrıntılar:
     `/settings`, `/auth` ve `/health` istekleri asla önbelleğe alınmaz.
 15. Şifre ve token loglanmaz. Giriş karşılaştırması zamanlama saldırısına
     dayanıklı olmalıdır.
+16. Gemini anahtarı yalnızca `.env` üzerinden okunur ve asla loglanmaz. Model adı
+    uydurulmaz; `npm run cli -- gemini-models` çıktısından seçilir. Kota (429)
+    `AgentQuotaError` ile `paused_quota`'ya, diğer geçici hatalar artan
+    beklemeli yeniden denemeye gider.
+17. `plan.json` tek doğruluk kaynağıdır ve `schemas/plan.schema.json` ile
+    doğrulanır. Gemini çıktısı normalize edilir, geçersizse en fazla 2 onarım
+    denemesi yapılır. `PUT /jobs/:id/plan` eski planı `versions/plan.vN.json`
+    olarak saklar.
+18. Senaryo aşaması önce çalışır, planı üretir ve `waiting_approval` döner.
+    Onaydan sonra `StageContext.approved` sayesinde Gemini tekrar çağrılmadan
+    `done` döner.
+19. Prompt değişiklikleri `prompts/` altında sürümlenir (`<!-- version: N -->`).
+    Kullanıcı şablonları `prompts/user/` altına konur; varsayılanların yerine
+    otomatik seçilir. Kullanıcı senaryosu verildiğinde hikâyeleştirme atlanır.
+20. Testlerde Gemini ağ çağrısı yapılmaz; sahte istemci (`tests/fakeGemini.ts`)
+    veya enjekte edilen `fetchImpl` kullanılır.
 
 ## Kod stili
 
 - TypeScript, ESM (`"type": "module"`). Göreli importlarda `.js` uzantısı kullan.
 - `strict` ve `noUncheckedIndexedAccess` açık; `any` kullanma, gerekirse dar tip
   veya `unknown` tercih et.
-- Fastify 5, yerleşik `node:sqlite` (`DatabaseSync`), Vitest.
+- Fastify 5, yerleşik `node:sqlite` (`DatabaseSync`), Ajv (plan doğrulama),
+  Vitest.
 - Frontend: Vite + Preact, `web/` altında; çıktı `web/dist`, aynı sunucudan
   servis edilir. Ayrı backend sunucusu yok.
 - Fonksiyonlar küçük ve tek sorumluluklu olsun. Veritabanı erişimi `src/db` ve
   `src/jobs/repo.ts`, iş kuralları `src/jobs/service.ts`, orkestrasyon
-  `src/worker/worker.ts`, kimlik doğrulama `src/auth/` içinde kalsın.
+  `src/worker/worker.ts`, kimlik doğrulama `src/auth/`, Gemini ve plan mantığı
+  `src/ai/`, senaryo aşaması `src/stages/scenario.ts` içinde kalsın.
 - Kullanıcıya görünen metinler Türkçe; tanımlayıcılar İngilizce.
 - **Yorum ekleme.** Kod kendi kendini açıklamalı; açıklama gerekiyorsa dokümana
   yaz.
@@ -78,7 +97,9 @@ npm run build:web     # web/dist üret
 npm test              # web derle + vitest
 npm run typecheck     # sunucu + web tip kontrolü
 npm run demo          # sahte job + yeniden başlatma demosu
+npm run smoke:gemini  # gerçek anahtarla küçük plan üretimi
 npm run cli -- list   # CLI
+npm run cli -- gemini-models  # kullanılabilir Gemini modelleri
 node scripts/generate-icons.mjs  # PWA ikonlarını yeniden üret
 ```
 

@@ -149,3 +149,75 @@ geçerliyse istek kabul edilir. Böylece önceki adımın CLI davranışı bozul
 Yayın yalnızca `tailscale serve` ile tailnet içinde yapılır. `tailscale funnel`
 herkese açık internet erişimi sağladığı için, tek şifreye dayanan bu yerel sunucuda
 istenmeyen bir saldırı yüzeyi oluşturur. README'de bu risk açıkça yazılmıştır.
+
+## D23 — Gemini erişimi düz `fetch` ile
+
+Resmî SDK yerine doğrudan Gemini REST API'si (`generateContent`) kullanıldı.
+Nedenleri: ek bağımlılık yok, yanıt şeması ve hata kodları üzerinde tam kontrol
+var ve testlerde `fetchImpl` enjekte etmek kolay. Anahtar `x-goog-api-key`
+başlığıyla gönderilir; URL'ye veya loglara yazılmaz. Model adı
+`GEMINI_MODEL` ortam değişkeninden gelir; geçerli liste
+`npm run cli -- gemini-models` ile API'den alınır, ad uydurulmaz.
+
+## D24 — 429 anında `AgentQuotaError`, 5xx'te yeniden deneme
+
+Kota/429 hatası yeniden denenmeden `AgentQuotaError` olarak fırlatılır; worker
+bunu `paused_quota` durumuna çevirir. Geçici 5xx ve ağ/zaman aşımı hatalarında
+1, 2, 4, ... saniye artan beklemeyle en fazla `maxRetries` kadar yeniden denenir
+(varsayılan 3). 4xx (anahtar/model hatası) yeniden denenmez.
+
+## D25 — Plan doğrulama Ajv ile, şema dosyası tek kaynak
+
+`schemas/plan.schema.json` draft 2020-12 Ajv ile derlenir. Gemini yanıtı önce
+normalize edilir (eksik alanlar, id'ler, varsayılan kaynaklar), sonra bu şemayla
+doğrulanır. Şema böylece hem API `PUT /jobs/:id/plan` hem Gemini onarım döngüsü
+için tek doğruluk kaynağıdır. `scenes` ve `chapters` en az bir öğe ister; bu,
+"boş plan" yanıtını onarım gerektiren geçersiz çıktı olarak yakalar.
+
+## D26 — Girdi türü ve video türü `brief.md` içinde taşınır
+
+Job tablosuna yeni sütun eklemek yerine girdi türü (`idea`/`scenario`) ve video
+türü (`short`/`long`) `brief.md` içindeki HTML yorumlarında
+(`<!-- input-type: ... -->`, `<!-- video-type: ... -->`) saklanır. Böylece mevcut
+SQLite şeması değişmez, yeniden çalıştırmada aynı bilgi okunur. Varsayılan girdi
+türü `idea`, varsayılan video türü `short`'tur; ikisi de API/CLI ile
+değiştirilebilir.
+
+## D27 — Senaryo aşaması çalışır, sonra onay bekler
+
+Diğer onay bekleyen aşamalarda worker onayı aşamadan **önce** kontrol eder.
+Senaryoda planın üretilmesi gerektiği için aşama önce çalışır ve
+`waiting_approval` döner. `StageContext.approved` alanı, `stage_approved` olayı
+varsa `true` olur; aşama bu durumda Gemini'yi çağırmadan `done` döner. Bu, onay
+sonrası yeniden çalıştırmayı idempotent yapar.
+
+## D28 — Prompt seçimi: `prompts/user/` ve `scenarioPrompt` ayarı
+
+Varsayılan şablonlar `prompts/` altındadır. Aynı adlı dosya `prompts/user/`
+altında varsa otomatik olarak o kullanılır. Belirli bir dosyayı zorlamak için
+`settings.scenarioPrompt` (PUT /settings) kullanılır. Değer `prompts/user/` veya
+`prompts/` içinde aranır ve dizin dışına çıkan yollar reddedilir. Şablonlar
+`<!-- version: N -->` yorumuyla sürümlenir; seçilen şablon ve sürümü olaylara
+yazılır.
+
+## D29 — Boş başlangıç planı bilinçli olarak "geçersiz"
+
+Job oluşturulunca `plan.json` boş iskeletle yazılır (`scenes: []`). Şema en az
+bir sahne istediği için bu iskelet geçerli sayılmaz; senaryo aşaması da
+`scenes.length === 0` görünce planı yeniden üretir. Amaç, gerçek plan
+üretilmeden onaya sunulmasını engellemektir.
+
+## D30 — Hız sınırı gerçek istemci IP'sini loopback'te XFF'ten alır
+
+Sunucu Tailscale Serve arkasında çalışacağı için tüm bağlantılar `127.0.0.1`'den
+gelebilir. `resolveClientIp`, yalnızca **gerçek bağlantı adresi loopback ise**
+`X-Forwarded-For`'un ilk değerini kullanır; dışarıdan gelen isteklerde bu başlık
+yok sayılır. Fastify `trustProxy` açık olsa da hız sınırı `request.ip` yerine bu
+fonksiyonu kullanır; böylece sahte başlıkla limiter atlatılamaz.
+
+## D31 — Oturum çerezi HTTPS'te `Secure`
+
+Çerez, istek HTTPS ise ya da `X-Forwarded-Proto: https` başlığı varsa `Secure`
+bayrağıyla verilir. Tailscale Serve TLS'i sonlandırdığı için bu başlık güvenilir
+kaynak (yerel proxy) üzerinden gelir. `HttpOnly` ve `SameSite=Strict` her durumda
+korunur.

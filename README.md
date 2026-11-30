@@ -36,7 +36,10 @@ reddedilir.
 | `npm test` | Web'i derler ve Vitest testlerini çalıştırır |
 | `npm run typecheck` | Sunucu ve web TypeScript tip kontrolü |
 | `npm run demo` | Sahte bir job'ı aşamalardan geçirir, yeniden başlatmada devam ettiğini gösterir |
-| `npm run cli -- add "Başlık" --note "..."` | Yeni job ekler |
+| `npm run smoke:gemini` | Gerçek Gemini anahtarıyla küçük bir plan.json üretir (anahtarı göstermez) |
+| `npm run cli -- add "Başlık" --note "..."` | Yeni job ekler (`--scenario`, `--video-type short|long`) |
+| `npm run cli -- gemini-models` | Gemini API'den kullanılabilir modelleri listeler |
+| `npm run cli -- suggest --tur short --tema "..." --adet 3` | Gemini'den video fikri önerileri alır |
 | `npm run cli -- list` | Job'ları listeler |
 | `npm run cli -- status <jobId>` | Bir job'ın durumunu gösterir |
 
@@ -77,7 +80,10 @@ kimlik doğrulama ister. İki yöntem geçerlidir:
 | POST | `/jobs/:id/approve` | Onay bekleyen job'ı onaylar |
 | POST | `/jobs/:id/resume` | Duraklamış job'ı devam ettirir (`agent`, `model` override) |
 | POST | `/jobs/:id/cancel` | Job'ı iptal eder |
-| GET | `/settings` | `defaultAgent`, `defaultModel` |
+| GET | `/jobs/:id/plan` | `plan.json` içeriğini döndürür |
+| PUT | `/jobs/:id/plan` | Planı doğrular, eski sürümü `versions/` altına saklayıp kaydeder |
+| POST | `/scenario/suggest` | Gemini'den kısa video fikri önerileri (`tur`, `tema`, `adet`) |
+| GET | `/settings` | `defaultAgent`, `defaultModel`, `scenarioPrompt` |
 | PUT | `/settings` | Ayarları günceller |
 
 Örnek:
@@ -93,6 +99,41 @@ curl -s -X POST http://127.0.0.1:3000/jobs \
 
 Başarısız giriş denemeleri IP başına artan beklemeyle sınırlandırılır; limit
 aşılırsa `429` ve `Retry-After` döner.
+
+## Gemini ile senaryo
+
+`scenario` aşaması kullanıcının fikrini ya da senaryosunu Gemini ile işleyip
+`plan.json` üretir. Gereksinimler:
+
+1. `GEMINI_API_KEY` değerini `.env` içine ekleyin.
+2. Kullanılabilir modelleri listeleyin ve birini seçin:
+
+   ```bash
+   npm run cli -- gemini-models
+   ```
+
+3. Seçtiğiniz model adını `.env` içindeki `GEMINI_MODEL` değerine yazın. Model
+   adı uydurmayın; liste doğrudan API'den gelir.
+4. Gerçek anahtarla küçük bir deneme yapın:
+
+   ```bash
+   npm run smoke:gemini
+   ```
+
+   Betik `data/smoke/plan.json` üretir, kullanılan token sayısını yazar ve
+   anahtarı hiçbir zaman göstermez.
+
+Anahtar yoksa sunucu çalışmaya devam eder; senaryo aşaması anlaşılır bir hata
+verip job'ı `failed` yapar, diğer uçlar kullanılabilir.
+
+Prompt şablonları `prompts/` altındadır. Kendi şablonunuzu `prompts/user/`
+içine koyabilir ya da `PUT /settings` ile `scenarioPrompt` seçebilirsiniz.
+Ayrıntı: [prompts/README.md](prompts/README.md).
+
+Gemini kotası dolarsa (HTTP 429) job `paused_quota` olur; ajan/model değiştirip
+`POST /jobs/:id/resume` ile devam ettirebilirsiniz. İstemci geçici 5xx ve ağ
+hatalarında artan beklemeyle yeniden dener, isteklerde zaman aşımı uygular ve
+token kullanımını olaylara yazar.
 
 ## Telefondan güvenli bağlantı (Tailscale)
 
@@ -163,10 +204,14 @@ jobs/<id>/
 `plan.json` şeması `schemas/plan.schema.json` dosyasındadır. Aşama sırası:
 `scenario → audio → visuals → matching → animation → editing → render → publish`.
 
-Bu adımda tüm aşamalar sahtedir: `output/stage-<ad>.md` dosyasına
-"Bu aşama henüz uygulanmadı." yazar ve başarılı döner. `render` aşaması, gerçek
-akıştaki "önce önizle, sonra render al" kuralını temsil etmek için kullanıcı onayı
-ister.
+`scenario` aşaması gerçektir: Gemini'den hikâye, bölüm, karakter ve sahne planı
+ister, şemaya göre doğrular (en fazla 2 onarım denemesi) ve `plan.json` yazar.
+Ardından job **onay bekler**. Planı `GET/PUT /jobs/:id/plan` ile inceleyip
+düzenleyebilir, `POST /jobs/:id/approve` ile sonraki aşamaya geçebilirsiniz.
+
+Diğer aşamalar (ses, görsel, eşleştirme, animasyon, kurgu, render, yayın) hâlâ
+sahtedir: `output/stage-<ad>.md` dosyasına "Bu aşama henüz uygulanmadı." yazar ve
+başarılı döner. `render` aşaması ayrıca kullanıcı onayı ister.
 
 ## Güvenlik notları
 
@@ -180,5 +225,6 @@ ister.
 ## Dokümanlar
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- [prompts/README.md](prompts/README.md) — Gemini prompt şablonları
 - [docs/DECISIONS.md](docs/DECISIONS.md)
 - [AGENTS.md](AGENTS.md)
