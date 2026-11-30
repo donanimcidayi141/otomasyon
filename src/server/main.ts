@@ -61,6 +61,7 @@ async function main(): Promise<void> {
       recordUsage: (provider, chars) =>
         addUsage(db, provider, chars, googleCap(config, db)),
     },
+    visuals: true,
   });
   const worker = new Worker({ db, dataDir: config.dataDir, registry, stages });
   const app = buildApp({

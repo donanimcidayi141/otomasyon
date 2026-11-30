@@ -7,6 +7,10 @@ import { getSettings } from "./db/settings.js";
 import { listEvents } from "./jobs/events.js";
 import { listJobs } from "./jobs/repo.js";
 import { createJobWithFiles, requireJob } from "./jobs/service.js";
+import { jobPaths } from "./jobs/paths.js";
+import { readPlanFile, savePlanWithVersion } from "./jobs/planStore.js";
+import { listImages } from "./images/storage.js";
+import { resolveImageFile } from "./images/types.js";
 import fs from "node:fs";
 import path from "node:path";
 import { FfmpegAudioTools } from "./audio/tools.js";
@@ -55,7 +59,11 @@ function usage(): void {
   npm run cli -- suggest [--tur short|long] [--tema "..."] [--adet 3]
   npm run cli -- tts-voices [--provider edge|piper|google] [--lang tr]
   npm run cli -- tts-test "metin" [--voice ...] [--provider ...]
-  npm run cli -- usage`);
+  npm run cli -- usage
+  npm run cli -- images list <jobId>
+  npm run cli -- images assign <jobId> <sceneNo> <file>
+  npm run cli -- images unassign <jobId> <sceneNo>
+  npm run cli -- library list`);
 }
 
 async function main(): Promise<void> {
@@ -158,6 +166,95 @@ async function main(): Promise<void> {
         if (typeof idea.title === "string" && typeof idea.summary === "string") {
           console.log(`- ${idea.title}\n  ${idea.summary}`);
         }
+      }
+      return;
+    }
+
+    if (command === "images") {
+      const sub = rest[0];
+      const jobId = rest[1];
+      if (sub === "list" && jobId) {
+        const paths = jobPaths(config.dataDir, jobId);
+        const files = listImages(paths.images);
+        if (files.length === 0) {
+          console.log("Görsel yok.");
+          return;
+        }
+        for (const entry of files) {
+          console.log(
+            `${entry.file}  ${entry.width}x${entry.height}  ${entry.fitStatus}  ${entry.originalName}`,
+          );
+        }
+        return;
+      }
+      if (sub === "assign" && jobId && rest[2] && rest[3]) {
+        const sceneNo = Number(rest[2]);
+        const file = rest[3];
+        const paths = jobPaths(config.dataDir, jobId);
+        const resolved = resolveImageFile(paths.images, "normalized", file);
+        if (!resolved || !fs.existsSync(resolved)) {
+          console.error(`Görsel bulunamadı: ${file}`);
+          process.exitCode = 1;
+          return;
+        }
+        const read = readPlanFile(config.dataDir, jobId);
+        if (!read.plan) {
+          console.error("Plan bulunamadı");
+          process.exitCode = 1;
+          return;
+        }
+        const scene = read.plan.scenes.find((item) => item.no === sceneNo);
+        if (!scene) {
+          console.error(`Sahne bulunamadı: ${sceneNo}`);
+          process.exitCode = 1;
+          return;
+        }
+        scene.image = { ...scene.image, source: "user", file, pending_animation: false };
+        const saved = savePlanWithVersion(config.dataDir, jobId, read.plan);
+        console.log(`Sahne ${sceneNo} görseli atandı: ${file} (sürüm: ${saved.version ?? "-"})`);
+        return;
+      }
+      if (sub === "unassign" && jobId && rest[2]) {
+        const sceneNo = Number(rest[2]);
+        const read = readPlanFile(config.dataDir, jobId);
+        if (!read.plan) {
+          console.error("Plan bulunamadı");
+          process.exitCode = 1;
+          return;
+        }
+        const scene = read.plan.scenes.find((item) => item.no === sceneNo);
+        if (!scene) {
+          console.error(`Sahne bulunamadı: ${sceneNo}`);
+          process.exitCode = 1;
+          return;
+        }
+        scene.image = {
+          source: "animation_2_5d",
+          file: null,
+          width: null,
+          height: null,
+          fit_status: null,
+          pending_animation: true,
+        };
+        const saved = savePlanWithVersion(config.dataDir, jobId, read.plan);
+        console.log(`Sahne ${sceneNo} görseli kaldırıldı (sürüm: ${saved.version ?? "-"})`);
+        return;
+      }
+      usage();
+      process.exitCode = 1;
+      return;
+    }
+
+    if (command === "library" && rest[0] === "list") {
+      const root = path.join(config.libraryRoot, "characters");
+      if (!fs.existsSync(root)) {
+        console.log("Kütüphane boş.");
+        return;
+      }
+      for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const files = listImages(path.join(root, entry.name));
+        console.log(`${entry.name}  (${files.length} görsel)`);
       }
       return;
     }

@@ -11,6 +11,11 @@ export interface JobPaths {
   assets: string;
   audio: string;
   images: string;
+  imagesOriginal: string;
+  imagesNormalized: string;
+  imagesThumb: string;
+  characters: string;
+  visualsManifest: string;
   output: string;
   versions: string;
 }
@@ -25,6 +30,11 @@ export function jobPaths(dataDir: string, jobId: string): JobPaths {
     assets: path.join(root, "assets"),
     audio: path.join(root, "assets", "audio"),
     images: path.join(root, "assets", "images"),
+    imagesOriginal: path.join(root, "assets", "images", "original"),
+    imagesNormalized: path.join(root, "assets", "images", "normalized"),
+    imagesThumb: path.join(root, "assets", "images", "thumb"),
+    characters: path.join(root, "assets", "characters"),
+    visualsManifest: path.join(root, "assets", "visuals.manifest.json"),
     output: path.join(root, "output"),
     versions: path.join(root, "versions"),
   };
@@ -49,6 +59,10 @@ export function ensureJobFiles(
   fs.mkdirSync(paths.root, { recursive: true });
   fs.mkdirSync(paths.audio, { recursive: true });
   fs.mkdirSync(paths.images, { recursive: true });
+  fs.mkdirSync(paths.imagesOriginal, { recursive: true });
+  fs.mkdirSync(paths.imagesNormalized, { recursive: true });
+  fs.mkdirSync(paths.imagesThumb, { recursive: true });
+  fs.mkdirSync(paths.characters, { recursive: true });
   fs.mkdirSync(paths.output, { recursive: true });
   fs.mkdirSync(paths.versions, { recursive: true });
 

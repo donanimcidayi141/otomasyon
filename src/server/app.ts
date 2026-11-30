@@ -18,6 +18,20 @@ import {
   type GeminiService,
 } from "../ai/types.js";
 import { readPlanFile, savePlanWithVersion, writePlanFile } from "../jobs/planStore.js";
+import { jobPaths } from "../jobs/paths.js";
+import {
+  deleteImage,
+  getImage,
+  listImages,
+  processImageUpload,
+  fitStatusFor,
+} from "../images/storage.js";
+import {
+  ImageValidationError,
+  isSafeImageFilename,
+  resolveImageFile,
+} from "../images/types.js";
+import { aspectRatioValue } from "../stages/visuals.js";
 import type { AudioTools } from "../audio/tools.js";
 import type { TtsProvider } from "../audio/providers/types.js";
 import { TtsService } from "../audio/tts.js";
@@ -63,6 +77,14 @@ export interface BuildAppOptions {
   webRoot?: string;
   gemini?: GeminiService;
   audio?: AudioApiOptions;
+  images?: ImageApiOptions;
+}
+
+export interface ImageApiOptions {
+  maxUploadBytes: number;
+  maxPixels: number;
+  maxEdge: number;
+  thumbEdge: number;
 }
 
 export interface AudioApiOptions {
@@ -163,10 +185,19 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   const webRoot = options.webRoot ?? defaultWebRoot();
   const app = Fastify({ logger: options.logger ?? false, trustProxy: true });
 
+  const imageOptions: ImageApiOptions = options.images ?? {
+    maxUploadBytes: config.maxImageUploadBytes,
+    maxPixels: config.maxImagePixels,
+    maxEdge: config.imageMaxEdge,
+    thumbEdge: config.imageThumbEdge,
+  };
   app.register(multipart, {
     limits: {
-      fileSize: options.audio?.maxUploadBytes ?? config.maxUploadBytes,
-      files: 20,
+      fileSize: Math.max(
+        options.audio?.maxUploadBytes ?? config.maxUploadBytes,
+        imageOptions.maxUploadBytes,
+      ),
+      files: 40,
     },
   });
 
@@ -517,7 +548,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
             `upload-${Date.now()}-${Math.random().toString(16).slice(2)}`,
           );
           await pipeline(part.file, fs.createWriteStream(tempPath));
-          if (part.file.truncated) {
+          const written = fs.statSync(tempPath).size;
+          if (part.file.truncated || written > options.audio.maxUploadBytes) {
             fs.rmSync(tempPath, { force: true });
             return reply.code(413).send({
               error: `Dosya boyutu sınırı aşıldı (${Math.round(
@@ -702,6 +734,325 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       }
     },
   );
+
+  function targetAspectFor(jobId: string): number {
+    const read = readPlanFile(config.dataDir, jobId);
+    return aspectRatioValue(read.plan?.meta.aspectRatio ?? "9:16");
+  }
+
+  async function handleImageUpload(
+    request: { parts: () => AsyncIterable<{ type: string; filename?: string; file: AsyncIterable<Buffer> }> },
+    reply: FastifyReply,
+    baseDir: string,
+    targetAspect: number,
+  ): Promise<{ status: number; body: unknown }> {
+    const tempDir = path.join(config.dataDir, "tmp");
+    fs.mkdirSync(tempDir, { recursive: true });
+    const uploaded: unknown[] = [];
+    for await (const part of request.parts()) {
+      if (part.type !== "file") continue;
+      const tempPath = path.join(
+        tempDir,
+        `img-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      );
+      const fd = fs.openSync(tempPath, "w");
+      let total = 0;
+      try {
+        for await (const chunk of part.file) {
+          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += buffer.length;
+          if (total > imageOptions.maxUploadBytes) {
+            fs.closeSync(fd);
+            fs.rmSync(tempPath, { force: true });
+            return {
+              status: 413,
+              body: {
+                error: `Dosya boyutu sınırı aşıldı (${Math.round(
+                  imageOptions.maxUploadBytes / (1024 * 1024),
+                )} MB)`,
+              },
+            };
+          }
+          fs.writeSync(fd, buffer);
+        }
+      } catch (error) {
+        fs.closeSync(fd);
+        fs.rmSync(tempPath, { force: true });
+        throw error;
+      }
+      fs.closeSync(fd);
+      try {
+        const entry = await processImageUpload({
+          baseDir,
+          tempPath,
+          originalName: part.filename || "gorsel",
+          targetAspectRatio: targetAspect,
+          maxPixels: imageOptions.maxPixels,
+          maxEdge: imageOptions.maxEdge,
+          thumbEdge: imageOptions.thumbEdge,
+          maxBytes: imageOptions.maxUploadBytes,
+        });
+        uploaded.push(entry);
+      } catch (error) {
+        fs.rmSync(tempPath, { force: true });
+        if (error instanceof ImageValidationError) {
+          return {
+            status: error.code === "too_large" ? 413 : 400,
+            body: { error: error.message },
+          };
+        }
+        throw error;
+      }
+    }
+    return { status: 201, body: { files: uploaded } };
+  }
+
+  app.post<{ Params: { id: string } }>(
+    "/jobs/:id/images/upload",
+    async (request, reply) => {
+      requireJob(db, request.params.id);
+      if (!request.isMultipart()) {
+        return reply.code(400).send({ error: "multipart/form-data gerekli" });
+      }
+      const paths = jobPaths(config.dataDir, request.params.id);
+      const result = await handleImageUpload(
+        request as never,
+        reply,
+        paths.images,
+        targetAspectFor(request.params.id),
+      );
+      if (result.status === 201) {
+        const files = (result.body as { files: unknown[] }).files;
+        addEvent(db, {
+          jobId: request.params.id,
+          type: "images_uploaded",
+          message: `${files.length} görsel yüklendi`,
+        });
+      }
+      return reply.code(result.status).send(result.body);
+    },
+  );
+
+  app.get<{ Params: { id: string } }>("/jobs/:id/images", async (request) => {
+    requireJob(db, request.params.id);
+    const paths = jobPaths(config.dataDir, request.params.id);
+    return { files: listImages(paths.images) };
+  });
+
+  app.get<{ Params: { id: string; file: string } }>(
+    "/jobs/:id/images/:file",
+    async (request, reply) => {
+      requireJob(db, request.params.id);
+      const paths = jobPaths(config.dataDir, request.params.id);
+      const resolved = resolveImageFile(paths.images, "normalized", request.params.file);
+      if (!resolved || !fs.existsSync(resolved)) {
+        return reply.code(404).send({ error: "Görsel bulunamadı" });
+      }
+      reply.header("Content-Type", resolved.endsWith(".png") ? "image/png" : "image/webp");
+      reply.header("Cache-Control", "no-store");
+      return reply.send(fs.createReadStream(resolved));
+    },
+  );
+
+  app.get<{ Params: { id: string; file: string } }>(
+    "/jobs/:id/images/:file/thumb",
+    async (request, reply) => {
+      requireJob(db, request.params.id);
+      const paths = jobPaths(config.dataDir, request.params.id);
+      const resolved = resolveImageFile(paths.images, "thumb", request.params.file);
+      if (!resolved || !fs.existsSync(resolved)) {
+        return reply.code(404).send({ error: "Önizleme bulunamadı" });
+      }
+      reply.header("Content-Type", resolved.endsWith(".png") ? "image/png" : "image/webp");
+      reply.header("Cache-Control", "no-store");
+      return reply.send(fs.createReadStream(resolved));
+    },
+  );
+
+  app.delete<{ Params: { id: string; file: string } }>(
+    "/jobs/:id/images/:file",
+    async (request, reply) => {
+      requireJob(db, request.params.id);
+      const paths = jobPaths(config.dataDir, request.params.id);
+      const removed = deleteImage(paths.images, request.params.file);
+      if (!removed) return reply.code(404).send({ error: "Görsel bulunamadı" });
+      return { ok: true };
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/jobs/:id/images/assign",
+    async (request, reply) => {
+      requireJob(db, request.params.id);
+      const body = isRecord(request.body) ? request.body : {};
+      const sceneNo = typeof body.scene_no === "number" ? body.scene_no : null;
+      const file = typeof body.file === "string" ? body.file : "";
+      if (sceneNo === null || !file) {
+        return reply.code(400).send({ error: "scene_no ve file gerekli" });
+      }
+      const paths = jobPaths(config.dataDir, request.params.id);
+      const resolved = resolveImageFile(paths.images, "normalized", file);
+      if (!resolved || !fs.existsSync(resolved)) {
+        return reply.code(400).send({ error: "Görsel bulunamadı" });
+      }
+      const read = readPlanFile(config.dataDir, request.params.id);
+      if (!read.plan) {
+        return reply.code(404).send({ error: "Plan bulunamadı" });
+      }
+      const plan = read.plan;
+      const scene = plan.scenes.find((item) => item.no === sceneNo);
+      if (!scene) {
+        return reply.code(404).send({ error: `Sahne bulunamadı: ${sceneNo}` });
+      }
+      const entry = getImage(paths.images, file);
+      scene.image = {
+        ...scene.image,
+        source: "user",
+        file,
+        width: entry?.width ?? null,
+        height: entry?.height ?? null,
+        fit_status:
+          entry?.fitStatus ??
+          fitStatusFor(1, 1, aspectRatioValue(plan.meta.aspectRatio)),
+        pending_animation: false,
+      };
+      const saved = savePlanWithVersion(config.dataDir, request.params.id, plan);
+      addEvent(db, {
+        jobId: request.params.id,
+        type: "image_assigned",
+        message: `Sahne ${sceneNo} için görsel atandı: ${file}`,
+        data: { scene: sceneNo, file, version: saved.version },
+      });
+      return { plan: saved.plan, version: saved.version };
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/jobs/:id/images/unassign",
+    async (request, reply) => {
+      requireJob(db, request.params.id);
+      const body = isRecord(request.body) ? request.body : {};
+      const sceneNo = typeof body.scene_no === "number" ? body.scene_no : null;
+      if (sceneNo === null) {
+        return reply.code(400).send({ error: "scene_no gerekli" });
+      }
+      const read = readPlanFile(config.dataDir, request.params.id);
+      if (!read.plan) {
+        return reply.code(404).send({ error: "Plan bulunamadı" });
+      }
+      const plan = read.plan;
+      const scene = plan.scenes.find((item) => item.no === sceneNo);
+      if (!scene) {
+        return reply.code(404).send({ error: `Sahne bulunamadı: ${sceneNo}` });
+      }
+      scene.image = {
+        source: "animation_2_5d",
+        file: null,
+        width: null,
+        height: null,
+        fit_status: null,
+        pending_animation: true,
+      };
+      const saved = savePlanWithVersion(config.dataDir, request.params.id, plan);
+      addEvent(db, {
+        jobId: request.params.id,
+        type: "image_unassigned",
+        message: `Sahne ${sceneNo} görseli kaldırıldı, 2.5D'ye bırakıldı`,
+        data: { scene: sceneNo, version: saved.version },
+      });
+      return { plan: saved.plan, version: saved.version };
+    },
+  );
+
+  app.get<{ Params: { id: string } }>("/jobs/:id/visuals", async (request, reply) => {
+    requireJob(db, request.params.id);
+    const paths = jobPaths(config.dataDir, request.params.id);
+    if (!fs.existsSync(paths.visualsManifest)) {
+      return reply.code(404).send({ error: "Görsel manifesti yok (visuals aşaması çalışmamış)" });
+    }
+    const manifest = JSON.parse(fs.readFileSync(paths.visualsManifest, "utf8")) as unknown;
+    return { manifest };
+  });
+
+  function safeCharId(value: string): string | null {
+    return /^[A-Za-z0-9._-]+$/.test(value) && !value.includes("..") ? value : null;
+  }
+
+  function safeLibraryName(value: string): string | null {
+    return /^[A-Za-z0-9._-]+$/.test(value) && !value.includes("..") ? value : null;
+  }
+
+  app.post<{ Params: { id: string; charId: string } }>(
+    "/jobs/:id/characters/:charId/images",
+    async (request, reply) => {
+      requireJob(db, request.params.id);
+      const charId = safeCharId(request.params.charId);
+      if (!charId) return reply.code(400).send({ error: "Geçersiz karakter id" });
+      if (!request.isMultipart()) {
+        return reply.code(400).send({ error: "multipart/form-data gerekli" });
+      }
+      const paths = jobPaths(config.dataDir, request.params.id);
+      const baseDir = path.join(paths.characters, charId);
+      const result = await handleImageUpload(
+        request as never,
+        reply,
+        baseDir,
+        targetAspectFor(request.params.id),
+      );
+      return reply.code(result.status).send(result.body);
+    },
+  );
+
+  app.get<{ Params: { id: string; charId: string } }>(
+    "/jobs/:id/characters/:charId/images",
+    async (request, reply) => {
+      requireJob(db, request.params.id);
+      const charId = safeCharId(request.params.charId);
+      if (!charId) return reply.code(400).send({ error: "Geçersiz karakter id" });
+      const paths = jobPaths(config.dataDir, request.params.id);
+      return { files: listImages(path.join(paths.characters, charId)) };
+    },
+  );
+
+  app.delete<{ Params: { id: string; charId: string; file: string } }>(
+    "/jobs/:id/characters/:charId/images/:file",
+    async (request, reply) => {
+      requireJob(db, request.params.id);
+      const charId = safeCharId(request.params.charId);
+      if (!charId) return reply.code(400).send({ error: "Geçersiz karakter id" });
+      const paths = jobPaths(config.dataDir, request.params.id);
+      const removed = deleteImage(path.join(paths.characters, charId), request.params.file);
+      if (!removed) return reply.code(404).send({ error: "Görsel bulunamadı" });
+      return { ok: true };
+    },
+  );
+
+  app.post<{ Params: { name: string } }>(
+    "/library/characters/:name/images",
+    async (request, reply) => {
+      const name = safeLibraryName(request.params.name);
+      if (!name) return reply.code(400).send({ error: "Geçersiz kütüphane adı" });
+      if (!request.isMultipart()) {
+        return reply.code(400).send({ error: "multipart/form-data gerekli" });
+      }
+      const baseDir = path.join(config.libraryRoot, "characters", name);
+      const result = await handleImageUpload(request as never, reply, baseDir, 16 / 9);
+      return reply.code(result.status).send(result.body);
+    },
+  );
+
+  app.get("/library/characters", async () => {
+    const root = path.join(config.libraryRoot, "characters");
+    if (!fs.existsSync(root)) return { characters: [] };
+    const characters = fs
+      .readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => ({
+        name: entry.name,
+        images: listImages(path.join(root, entry.name)),
+      }));
+    return { characters };
+  });
 
   if (fs.existsSync(webRoot)) {
     app.register(fastifyStatic, { root: webRoot, wildcard: true });

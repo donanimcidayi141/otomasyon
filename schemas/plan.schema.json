@@ -112,6 +112,20 @@
           "voice": {
             "type": "string",
             "description": "Karakterin sesi (opsiyonel)"
+          },
+          "reference_images": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "assets/characters/<id>/ altındaki referans görsel dosya adları"
+          },
+          "library_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "library/characters/<ad> kütüphane referansı"
           }
         }
       }
@@ -251,6 +265,35 @@
                   "string",
                   "null"
                 ]
+              },
+              "width": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "height": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "fit_status": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "uyumlu",
+                  "farklı oran",
+                  null
+                ]
+              },
+              "pending_animation": {
+                "type": "boolean",
+                "default": false
               }
             }
           },

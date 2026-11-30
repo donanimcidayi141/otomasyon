@@ -6,6 +6,7 @@ import type { TtsProvider } from "../audio/providers/types.js";
 import type { AudioTools } from "../audio/tools.js";
 import { createScenarioStage } from "./scenario.js";
 import { createAudioStage } from "./audio.js";
+import { createVisualsStage } from "./visuals.js";
 import type { Stage, StageResult } from "./types.js";
 
 export const STAGE_KEYS = [
@@ -67,6 +68,7 @@ export interface DefaultStagesOptions {
   promptsDir?: string;
   getScenarioPrompt?: () => string;
   audio?: AudioStageConfig;
+  visuals?: boolean;
 }
 
 export function createDefaultStages(options: DefaultStagesOptions = {}): Stage[] {
@@ -80,6 +82,9 @@ export function createDefaultStages(options: DefaultStagesOptions = {}): Stage[]
     }
     if (key === "audio" && options.audio) {
       return createAudioStage(options.audio);
+    }
+    if (key === "visuals" && options.visuals) {
+      return createVisualsStage();
     }
     return createStubStage(key);
   });

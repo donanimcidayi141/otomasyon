@@ -23,6 +23,11 @@ export interface AppConfig {
   ffmpegPath: string;
   ffprobePath: string;
   audioSampleRate: number;
+  maxImageUploadBytes: number;
+  maxImagePixels: number;
+  imageMaxEdge: number;
+  imageThumbEdge: number;
+  libraryRoot: string;
 }
 
 export const DEFAULT_TOKEN = "dev-token-change-me";
@@ -75,6 +80,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ffmpegPath: env.FFMPEG_PATH?.trim() || "ffmpeg",
     ffprobePath: env.FFPROBE_PATH?.trim() || "ffprobe",
     audioSampleRate: positiveInt(env.AUDIO_SAMPLE_RATE, 48_000),
+    maxImageUploadBytes: positiveInt(env.MAX_IMAGE_UPLOAD_MB, 50) * 1024 * 1024,
+    maxImagePixels: positiveInt(env.MAX_IMAGE_MEGAPIXELS, 100) * 1_000_000,
+    imageMaxEdge: positiveInt(env.IMAGE_MAX_EDGE, 2560),
+    imageThumbEdge: positiveInt(env.IMAGE_THUMB_EDGE, 400),
+    libraryRoot: path.resolve(env.LIBRARY_DIR?.trim() || "./library"),
   };
 }
 

@@ -27,6 +27,8 @@ export interface Character {
   description: string;
   designPrompt: string;
   voice?: string;
+  reference_images?: string[];
+  library_ref?: string | null;
 }
 
 export interface Chapter {
@@ -43,9 +45,15 @@ export interface SceneAudio {
   timings_file?: string | null;
 }
 
+export type ImageFitStatus = "uyumlu" | "farklı oran";
+
 export interface SceneImage {
   source: ImageSource;
   file: string | null;
+  width?: number | null;
+  height?: number | null;
+  fit_status?: ImageFitStatus | null;
+  pending_animation?: boolean;
 }
 
 export interface Scene {
@@ -301,12 +309,17 @@ export function coercePlan(raw: unknown, options: CoerceOptions = {}): Plan {
       );
       const description = asString(item.description);
       const voice = asString(item.voice).trim();
+      const libraryRef = asString(item.library_ref).trim();
       return {
         id,
         name: asString(item.name, `Karakter ${index + 1}`),
         description,
         designPrompt: asString(item.designPrompt, description),
         ...(voice ? { voice } : {}),
+        ...(Array.isArray(item.reference_images)
+          ? { reference_images: asStringArray(item.reference_images) }
+          : {}),
+        ...(libraryRef ? { library_ref: libraryRef } : {}),
       };
     });
 
@@ -396,6 +409,18 @@ export function coercePlan(raw: unknown, options: CoerceOptions = {}): Plan {
       image: {
         source: imageSource,
         file: typeof imageRaw.file === "string" ? imageRaw.file : null,
+        ...(typeof imageRaw.width === "number"
+          ? { width: imageRaw.width }
+          : {}),
+        ...(typeof imageRaw.height === "number"
+          ? { height: imageRaw.height }
+          : {}),
+        ...(imageRaw.fit_status === "uyumlu" || imageRaw.fit_status === "farklı oran"
+          ? { fit_status: imageRaw.fit_status }
+          : {}),
+        ...(typeof imageRaw.pending_animation === "boolean"
+          ? { pending_animation: imageRaw.pending_animation }
+          : {}),
       },
     };
   });

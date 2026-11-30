@@ -4,6 +4,7 @@ coverage/
 
 # Veri ve sırlar asla commit edilmez
 data/
+library/
 .env
 .env.*
 !.env.example
