@@ -1,9 +1,11 @@
 import fs from "node:fs";
+import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import fastifyStatic from "@fastify/static";
+import multipart from "@fastify/multipart";
 import type { AgentRegistry } from "../agent/registry.js";
 import { AgentQuotaError } from "../agent/types.js";
 import { isLoopbackHost, type AppConfig } from "../config.js";
@@ -15,7 +17,17 @@ import {
   GeminiResponseError,
   type GeminiService,
 } from "../ai/types.js";
-import { readPlanFile, savePlanWithVersion } from "../jobs/planStore.js";
+import { readPlanFile, savePlanWithVersion, writePlanFile } from "../jobs/planStore.js";
+import type { AudioTools } from "../audio/tools.js";
+import type { TtsProvider } from "../audio/providers/types.js";
+import { TtsService } from "../audio/tts.js";
+import { addUsage, listUsage } from "../audio/usage.js";
+import {
+  deleteAudioFile,
+  ingestUploadedAudio,
+  listAudioFiles,
+  resolveAudioFile,
+} from "../audio/storage.js";
 import { getSettings, putSettings } from "../db/settings.js";
 import {
   clearSessionCookie,
@@ -50,6 +62,15 @@ export interface BuildAppOptions {
   rateLimiter?: LoginRateLimiter;
   webRoot?: string;
   gemini?: GeminiService;
+  audio?: AudioApiOptions;
+}
+
+export interface AudioApiOptions {
+  tools: AudioTools;
+  providers: TtsProvider[];
+  sampleRate: number;
+  trimSilence: boolean;
+  maxUploadBytes: number;
 }
 
 const PROTECTED_PREFIXES = ["/jobs", "/settings", "/scenario"];
@@ -115,8 +136,12 @@ export function resolveClientIp(
 ): string {
   const remote = remoteAddress?.trim() || "unknown";
   if (isLoopbackAddress(remote) && forwardedFor) {
-    const first = forwardedFor.split(",")[0]?.trim();
-    if (first) return first;
+    const parts = forwardedFor
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+    const trusted = parts[parts.length - 1];
+    if (trusted) return trusted;
   }
   return remote;
 }
@@ -137,6 +162,13 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   const rateLimiter = options.rateLimiter ?? new LoginRateLimiter();
   const webRoot = options.webRoot ?? defaultWebRoot();
   const app = Fastify({ logger: options.logger ?? false, trustProxy: true });
+
+  app.register(multipart, {
+    limits: {
+      fileSize: options.audio?.maxUploadBytes ?? config.maxUploadBytes,
+      files: 20,
+    },
+  });
 
   deleteExpiredSessions(db);
 
@@ -309,6 +341,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       defaultAgent?: string;
       defaultModel?: string;
       scenarioPrompt?: string;
+      ttsChain?: Array<"edge" | "piper" | "google">;
+      defaultVoice?: string;
+      googleTtsEnabled?: boolean;
+      googleMonthlyCap?: number;
     } = {};
     if (typeof body.defaultAgent === "string") {
       if (!registry.get(body.defaultAgent)) {
@@ -324,6 +360,25 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     }
     if (typeof body.scenarioPrompt === "string") {
       patch.scenarioPrompt = body.scenarioPrompt;
+    }
+    if (Array.isArray(body.ttsChain)) {
+      const chain = body.ttsChain.filter(
+        (item): item is "edge" | "piper" | "google" =>
+          item === "edge" || item === "piper" || item === "google",
+      );
+      if (chain.length === 0) {
+        throw new JobActionError("ttsChain boş olamaz", 400);
+      }
+      patch.ttsChain = chain;
+    }
+    if (typeof body.defaultVoice === "string") {
+      patch.defaultVoice = body.defaultVoice;
+    }
+    if (typeof body.googleTtsEnabled === "boolean") {
+      patch.googleTtsEnabled = body.googleTtsEnabled;
+    }
+    if (typeof body.googleMonthlyCap === "number") {
+      patch.googleMonthlyCap = Math.max(0, Math.round(body.googleMonthlyCap));
     }
     const settings = putSettings(db, patch);
     return { settings };
@@ -426,6 +481,227 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       throw error;
     }
   });
+
+  app.get("/usage", async () => {
+    const settings = getSettings(db);
+    return {
+      month: new Date().toISOString().slice(0, 7),
+      cap: settings.googleMonthlyCap,
+      providers: listUsage(db, settings.googleMonthlyCap),
+    };
+  });
+
+  app.get<{ Params: { id: string } }>("/jobs/:id/audio", async (request) => {
+    requireJob(db, request.params.id);
+    return { files: listAudioFiles(config.dataDir, request.params.id) };
+  });
+
+  app.post<{ Params: { id: string } }>(
+    "/jobs/:id/audio/upload",
+    async (request, reply) => {
+      requireJob(db, request.params.id);
+      if (!options.audio) {
+        return reply.code(501).send({ error: "Ses araçları yapılandırılmamış" });
+      }
+      if (!request.isMultipart()) {
+        return reply.code(400).send({ error: "multipart/form-data gerekli" });
+      }
+      const tempDir = path.join(config.dataDir, "tmp");
+      fs.mkdirSync(tempDir, { recursive: true });
+      const uploaded: unknown[] = [];
+      try {
+        for await (const part of request.parts()) {
+          if (part.type !== "file") continue;
+          const tempPath = path.join(
+            tempDir,
+            `upload-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+          );
+          await pipeline(part.file, fs.createWriteStream(tempPath));
+          if (part.file.truncated) {
+            fs.rmSync(tempPath, { force: true });
+            return reply.code(413).send({
+              error: `Dosya boyutu sınırı aşıldı (${Math.round(
+                options.audio.maxUploadBytes / (1024 * 1024),
+              )} MB)`,
+            });
+          }
+          try {
+            const result = await ingestUploadedAudio({
+              dataDir: config.dataDir,
+              jobId: request.params.id,
+              tempPath,
+              originalName: part.filename || "ses",
+              tools: options.audio.tools,
+              sampleRate: options.audio.sampleRate,
+              trimSilence: options.audio.trimSilence,
+            });
+            uploaded.push(result.entry);
+            addEvent(db, {
+              jobId: request.params.id,
+              type: "audio_uploaded",
+              message: `Ses yüklendi: ${result.entry.originalName}`,
+              data: { file: result.entry.file, durationSec: result.entry.durationSec },
+            });
+          } catch (error) {
+            fs.rmSync(tempPath, { force: true });
+            return reply.code(400).send({
+              error: error instanceof Error ? error.message : "Ses yüklenemedi",
+            });
+          }
+        }
+      } catch (error) {
+        const err = error as { code?: string };
+        if (err.code === "FST_REQ_FILE_TOO_LARGE") {
+          return reply.code(413).send({ error: "Dosya boyutu sınırı aşıldı" });
+        }
+        throw error;
+      }
+      return reply.code(201).send({ files: uploaded });
+    },
+  );
+
+  app.get<{ Params: { id: string; file: string } }>(
+    "/jobs/:id/audio/:file",
+    async (request, reply) => {
+      requireJob(db, request.params.id);
+      const resolved = resolveAudioFile(
+        config.dataDir,
+        request.params.id,
+        request.params.file,
+      );
+      if (!resolved || !fs.existsSync(resolved)) {
+        return reply.code(404).send({ error: "Ses dosyası bulunamadı" });
+      }
+      reply.header("Content-Type", "audio/wav");
+      reply.header("Cache-Control", "no-store");
+      return reply.send(fs.createReadStream(resolved));
+    },
+  );
+
+  app.delete<{ Params: { id: string; file: string } }>(
+    "/jobs/:id/audio/:file",
+    async (request, reply) => {
+      requireJob(db, request.params.id);
+      const removed = deleteAudioFile(
+        config.dataDir,
+        request.params.id,
+        request.params.file,
+      );
+      if (!removed) return reply.code(404).send({ error: "Ses dosyası bulunamadı" });
+      return { ok: true };
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/jobs/:id/audio/assign",
+    async (request, reply) => {
+      requireJob(db, request.params.id);
+      const body = isRecord(request.body) ? request.body : {};
+      const sceneNo = typeof body.scene_no === "number" ? body.scene_no : null;
+      const file = typeof body.file === "string" ? body.file : "";
+      if (sceneNo === null || !file) {
+        return reply.code(400).send({ error: "scene_no ve file gerekli" });
+      }
+      const resolved = resolveAudioFile(config.dataDir, request.params.id, file);
+      if (!resolved || !fs.existsSync(resolved)) {
+        return reply.code(400).send({ error: "Ses dosyası bulunamadı" });
+      }
+      const read = readPlanFile(config.dataDir, request.params.id);
+      if (!read.plan) {
+        return reply.code(404).send({ error: "Plan bulunamadı" });
+      }
+      const plan = read.plan;
+      const scene = plan.scenes.find((item) => item.no === sceneNo);
+      if (!scene) {
+        return reply.code(404).send({ error: `Sahne bulunamadı: ${sceneNo}` });
+      }
+      scene.audio = { ...scene.audio, source: "user", file };
+      writePlanFile(config.dataDir, request.params.id, plan);
+      addEvent(db, {
+        jobId: request.params.id,
+        type: "audio_assigned",
+        message: `Sahne ${sceneNo} için ses atandı: ${file}`,
+        data: { scene: sceneNo, file },
+      });
+      return { plan };
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/jobs/:id/audio/preview",
+    async (request, reply) => {
+      requireJob(db, request.params.id);
+      if (!options.audio) {
+        return reply.code(501).send({ error: "Ses araçları yapılandırılmamış" });
+      }
+      const body = isRecord(request.body) ? request.body : {};
+      const text = typeof body.text === "string" ? body.text.trim() : "";
+      const voice =
+        typeof body.voice === "string" && body.voice.trim()
+          ? body.voice.trim()
+          : getSettings(db).defaultVoice;
+      const provider = typeof body.provider === "string" ? body.provider : "";
+      if (!text) {
+        return reply.code(400).send({ error: "text gerekli" });
+      }
+      const settings = getSettings(db);
+      const chain = (settings.ttsChain as string[]).filter((item) =>
+        provider ? item === provider : true,
+      ) as Array<"edge" | "piper" | "google">;
+      if (chain.length === 0) {
+        return reply.code(400).send({ error: `Bilinmeyen sağlayıcı: ${provider}` });
+      }
+      const previewRoot = path.join(config.dataDir, "preview");
+      const id = `preview-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      const outPath = path.join(previewRoot, `${id}.wav`);
+      const timingsPath = path.join(previewRoot, `${id}.timings.json`);
+      const tts = new TtsService({
+        providers: options.audio.providers,
+        tools: options.audio.tools,
+        sampleRate: options.audio.sampleRate,
+        trimSilence: options.audio.trimSilence,
+        cacheDir: path.join(previewRoot, "cache"),
+        workDir: path.join(previewRoot, "work"),
+        lang: typeof body.lang === "string" ? body.lang : "tr",
+        recordUsage: (usedProvider, chars) => {
+          const cap = settings.googleMonthlyCap;
+          const result = addUsage(db, usedProvider, chars, cap);
+          if (usedProvider === "google" && result.ratio >= 0.9) {
+            addEvent(db, {
+              jobId: request.params.id,
+              type: "tts_usage_warning",
+              stage: "audio",
+              message: `Google TTS aylık kullanım %${Math.round(result.ratio * 100)}`,
+              data: result,
+            });
+          }
+        },
+      });
+      try {
+        const result = await tts.synthesize({
+          text,
+          voice,
+          chain,
+          outPath,
+          timingsPath,
+        });
+        const audioBase64 = fs.readFileSync(result.file).toString("base64");
+        fs.rmSync(result.file, { force: true });
+        fs.rmSync(timingsPath, { force: true });
+        return {
+          provider: result.provider,
+          durationSec: result.durationSec,
+          voice,
+          audioBase64,
+          mimeType: "audio/wav",
+        };
+      } catch (error) {
+        return reply.code(502).send({
+          error: error instanceof Error ? error.message : "Önizleme üretilemedi",
+        });
+      }
+    },
+  );
 
   if (fs.existsSync(webRoot)) {
     app.register(fastifyStatic, { root: webRoot, wildcard: true });

@@ -5,6 +5,9 @@ import { openDatabase } from "../db/database.js";
 import { getSettings } from "../db/settings.js";
 import { createDefaultStages } from "../stages/defaultStages.js";
 import { Worker } from "../worker/worker.js";
+import { FfmpegAudioTools } from "../audio/tools.js";
+import { createTtsProviders, googleCap } from "../audio/providers/index.js";
+import { addUsage } from "../audio/usage.js";
 import { buildApp } from "./app.js";
 
 async function main(): Promise<void> {
@@ -41,12 +44,39 @@ async function main(): Promise<void> {
     apiKey: config.geminiApiKey,
     model: config.geminiModel,
   });
+  const tools = new FfmpegAudioTools({
+    ffmpegPath: config.ffmpegPath,
+    ffprobePath: config.ffprobePath,
+  });
+  const providers = createTtsProviders({ config, db });
   const stages = createDefaultStages({
     gemini,
     getScenarioPrompt: () => getSettings(db).scenarioPrompt,
+    audio: {
+      tools,
+      providers,
+      getSettings: () => getSettings(db),
+      sampleRate: config.audioSampleRate,
+      trimSilence: config.trimSilence,
+      recordUsage: (provider, chars) =>
+        addUsage(db, provider, chars, googleCap(config, db)),
+    },
   });
   const worker = new Worker({ db, dataDir: config.dataDir, registry, stages });
-  const app = buildApp({ config, db, registry, gemini, logger: true });
+  const app = buildApp({
+    config,
+    db,
+    registry,
+    gemini,
+    logger: true,
+    audio: {
+      tools,
+      providers,
+      sampleRate: config.audioSampleRate,
+      trimSilence: config.trimSilence,
+      maxUploadBytes: config.maxUploadBytes,
+    },
+  });
 
   worker.start();
 

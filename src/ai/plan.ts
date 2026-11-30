@@ -16,6 +16,8 @@ export interface PlanMeta {
   targetDurationSeconds: number;
   platforms: Platform[];
   totalNarrationChars: number;
+  narratorVoice?: string;
+  totalDurationSeconds?: number;
   generatedBy?: string;
 }
 
@@ -24,6 +26,7 @@ export interface Character {
   name: string;
   description: string;
   designPrompt: string;
+  voice?: string;
 }
 
 export interface Chapter {
@@ -35,6 +38,9 @@ export interface Chapter {
 export interface SceneAudio {
   source: AudioSource;
   file: string | null;
+  duration_sec?: number;
+  provider?: string;
+  timings_file?: string | null;
 }
 
 export interface SceneImage {
@@ -50,6 +56,7 @@ export interface Scene {
   visualDescription: string;
   imagePrompt: string;
   characterIds: string[];
+  speaker?: string;
   estimatedDurationSeconds: number;
   audio: SceneAudio;
   image: SceneImage;
@@ -293,11 +300,13 @@ export function coercePlan(raw: unknown, options: CoerceOptions = {}): Plan {
         characterIds,
       );
       const description = asString(item.description);
+      const voice = asString(item.voice).trim();
       return {
         id,
         name: asString(item.name, `Karakter ${index + 1}`),
         description,
         designPrompt: asString(item.designPrompt, description),
+        ...(voice ? { voice } : {}),
       };
     });
 
@@ -367,10 +376,22 @@ export function coercePlan(raw: unknown, options: CoerceOptions = {}): Plan {
         item.estimatedDurationSeconds,
         perSceneDuration,
       ),
+      ...(asString(item.speaker).trim()
+        ? { speaker: asString(item.speaker).trim() }
+        : {}),
       audio: {
         source: audioSource,
-        file:
-          typeof audioRaw.file === "string" ? audioRaw.file : null,
+        file: typeof audioRaw.file === "string" ? audioRaw.file : null,
+        ...(typeof audioRaw.duration_sec === "number"
+          ? { duration_sec: audioRaw.duration_sec }
+          : {}),
+        ...(typeof audioRaw.provider === "string"
+          ? { provider: audioRaw.provider }
+          : {}),
+        ...(audioRaw.timings_file === null ||
+        typeof audioRaw.timings_file === "string"
+          ? { timings_file: audioRaw.timings_file as string | null }
+          : {}),
       },
       image: {
         source: imageSource,
@@ -393,6 +414,12 @@ export function coercePlan(raw: unknown, options: CoerceOptions = {}): Plan {
     targetDurationSeconds,
     platforms: platforms.length > 0 ? platforms : defaultPlatforms(videoType),
     totalNarrationChars: narrationCharCount(scenes),
+    ...(asString(metaRaw.narratorVoice).trim()
+      ? { narratorVoice: asString(metaRaw.narratorVoice).trim() }
+      : {}),
+    ...(typeof metaRaw.totalDurationSeconds === "number"
+      ? { totalDurationSeconds: metaRaw.totalDurationSeconds }
+      : {}),
     ...(force?.model || asString(metaRaw.generatedBy)
       ? { generatedBy: force?.model ?? asString(metaRaw.generatedBy) }
       : {}),

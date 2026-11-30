@@ -7,6 +7,13 @@ import { getSettings } from "./db/settings.js";
 import { listEvents } from "./jobs/events.js";
 import { listJobs } from "./jobs/repo.js";
 import { createJobWithFiles, requireJob } from "./jobs/service.js";
+import fs from "node:fs";
+import path from "node:path";
+import { FfmpegAudioTools } from "./audio/tools.js";
+import { createTtsProviders, googleCap } from "./audio/providers/index.js";
+import { TtsService } from "./audio/tts.js";
+import { addUsage, listUsage } from "./audio/usage.js";
+import type { ProviderId } from "./audio/providers/types.js";
 
 interface ParsedArgs {
   positionals: string[];
@@ -45,7 +52,10 @@ function usage(): void {
   npm run cli -- list
   npm run cli -- status <jobId>
   npm run cli -- gemini-models
-  npm run cli -- suggest [--tur short|long] [--tema "..."] [--adet 3]`);
+  npm run cli -- suggest [--tur short|long] [--tema "..."] [--adet 3]
+  npm run cli -- tts-voices [--provider edge|piper|google] [--lang tr]
+  npm run cli -- tts-test "metin" [--voice ...] [--provider ...]
+  npm run cli -- usage`);
 }
 
 async function main(): Promise<void> {
@@ -149,6 +159,100 @@ async function main(): Promise<void> {
           console.log(`- ${idea.title}\n  ${idea.summary}`);
         }
       }
+      return;
+    }
+
+    if (command === "usage") {
+      const settings = getSettings(db);
+      const summary = listUsage(db, googleCap(config, db));
+      for (const item of summary) {
+        const capText =
+          item.cap > 0 ? ` / ${item.cap} (kalan ${item.remaining})` : "";
+        console.log(`${item.provider}: ${item.chars}${capText}`);
+      }
+      return;
+    }
+
+    if (command === "tts-voices") {
+      const lang = str(flags, "lang") ?? "tr";
+      const requested = str(flags, "provider");
+      const providers = createTtsProviders({ config, db });
+      for (const provider of providers) {
+        if (requested && provider.name !== requested) continue;
+        const available = await provider.isAvailable();
+        console.log(`# ${provider.name} (${available ? "kullanılabilir" : "atlandı"})`);
+        if (!available) continue;
+        try {
+          const voices = await provider.listVoices(lang);
+          for (const voice of voices) {
+            console.log(`  ${voice.id}${voice.gender ? `  ${voice.gender}` : ""}`);
+          }
+        } catch (error) {
+          console.log(
+            `  liste alınamadı: ${error instanceof Error ? error.message : error}`,
+          );
+        }
+      }
+      return;
+    }
+
+    if (command === "tts-test") {
+      const text = rest.join(" ").trim();
+      if (!text) {
+        usage();
+        process.exitCode = 1;
+        return;
+      }
+      const settings = getSettings(db);
+      const tools = new FfmpegAudioTools({
+        ffmpegPath: config.ffmpegPath,
+        ffprobePath: config.ffprobePath,
+      });
+      const status = await tools.checkAvailable();
+      if (!status.ok) {
+        console.error(status.message);
+        process.exitCode = 1;
+        return;
+      }
+      const providers = createTtsProviders({ config, db });
+      const providerFlag = str(flags, "provider");
+      const chain = (
+        providerFlag ? [providerFlag] : settings.ttsChain
+      ) as ProviderId[];
+      const voice = str(flags, "voice") ?? settings.defaultVoice;
+      const outDir = path.join(config.dataDir, "tts-test");
+      fs.mkdirSync(outDir, { recursive: true });
+      const outPath = path.join(outDir, `tts-test-${Date.now()}.wav`);
+      const service = new TtsService({
+        providers,
+        tools,
+        sampleRate: config.audioSampleRate,
+        trimSilence: config.trimSilence,
+        cacheDir: path.join(outDir, "cache"),
+        workDir: path.join(outDir, "work"),
+        lang: "tr",
+        log: (type, message) => console.log(`[${type}] ${message}`),
+        recordUsage: (provider, chars) => {
+          const result = addUsage(db, provider, chars, googleCap(config, db));
+          if (result.cap > 0 && result.ratio >= 0.9) {
+            console.log(
+              `[uyarı] ${provider} aylık kullanım %${Math.round(result.ratio * 100)}`,
+            );
+          }
+        },
+      });
+      const result = await service.synthesize({
+        text,
+        voice,
+        chain,
+        outPath,
+        timingsPath: outPath.replace(/\.wav$/, ".timings.json"),
+      });
+      console.log(`Sağlayıcı: ${result.provider}`);
+      console.log(`Ses: ${voice}`);
+      console.log(`Süre: ${result.durationSec.toFixed(2)} sn`);
+      console.log(`Dosya: ${result.file}`);
+      if (result.timingsFile) console.log(`Zamanlar: ${result.timingsFile}`);
       return;
     }
 

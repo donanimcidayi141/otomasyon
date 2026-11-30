@@ -71,6 +71,15 @@
         },
         "generatedBy": {
           "type": "string"
+        },
+        "narratorVoice": {
+          "type": "string",
+          "description": "Anlatıcı sesi (provider:voice ya da voice adı)"
+        },
+        "totalDurationSeconds": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Ses süreleri toplamı (audio aşamasında yazılır)"
         }
       }
     },
@@ -99,6 +108,10 @@
           },
           "designPrompt": {
             "type": "string"
+          },
+          "voice": {
+            "type": "string",
+            "description": "Karakterin sesi (opsiyonel)"
           }
         }
       }
@@ -201,6 +214,19 @@
                   "string",
                   "null"
                 ]
+              },
+              "duration_sec": {
+                "type": "number",
+                "minimum": 0
+              },
+              "provider": {
+                "type": "string"
+              },
+              "timings_file": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             }
           },
@@ -227,6 +253,10 @@
                 ]
               }
             }
+          },
+          "speaker": {
+            "type": "string",
+            "description": "Konuşan: karakter id ya da 'narrator'"
           }
         }
       },

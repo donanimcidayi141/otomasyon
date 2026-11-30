@@ -11,6 +11,18 @@ export interface AppConfig {
   sessionTtlDays: number;
   geminiApiKey: string;
   geminiModel: string;
+  googleTtsApiKey: string;
+  googleTtsEnabled: boolean;
+  googleTtsMonthlyCap: number;
+  piperBin: string;
+  piperModel: string;
+  edgeTtsPython: string;
+  edgeTtsBin: string;
+  maxUploadBytes: number;
+  trimSilence: boolean;
+  ffmpegPath: string;
+  ffprobePath: string;
+  audioSampleRate: number;
 }
 
 export const DEFAULT_TOKEN = "dev-token-change-me";
@@ -51,7 +63,27 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     sessionTtlDays: positiveInt(env.SESSION_TTL_DAYS, 30),
     geminiApiKey: env.GEMINI_API_KEY?.trim() ?? "",
     geminiModel: env.GEMINI_MODEL?.trim() ?? "",
+    googleTtsApiKey: env.GOOGLE_TTS_API_KEY?.trim() ?? "",
+    googleTtsEnabled: parseBool(env.GOOGLE_TTS_ENABLED, false),
+    googleTtsMonthlyCap: positiveInt(env.GOOGLE_TTS_MONTHLY_CAP, 800_000),
+    piperBin: env.PIPER_BIN?.trim() ?? "",
+    piperModel: env.PIPER_MODEL?.trim() ?? "",
+    edgeTtsPython: env.EDGE_TTS_PYTHON?.trim() ?? "python3",
+    edgeTtsBin: env.EDGE_TTS_BIN?.trim() ?? "",
+    maxUploadBytes: positiveInt(env.MAX_UPLOAD_MB, 200) * 1024 * 1024,
+    trimSilence: parseBool(env.TRIM_SILENCE, false),
+    ffmpegPath: env.FFMPEG_PATH?.trim() || "ffmpeg",
+    ffprobePath: env.FFPROBE_PATH?.trim() || "ffprobe",
+    audioSampleRate: positiveInt(env.AUDIO_SAMPLE_RATE, 48_000),
   };
+}
+
+function parseBool(value: string | undefined, fallback: boolean): boolean {
+  if (value === undefined) return fallback;
+  const normalized = value.trim().toLowerCase();
+  if (["1", "true", "yes", "on", "evet"].includes(normalized)) return true;
+  if (["0", "false", "no", "off", "hayir", "hayır"].includes(normalized)) return false;
+  return fallback;
 }
 
 export function isLoopbackHost(host: string): boolean {

@@ -42,6 +42,14 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS provider_usage (
+  provider   TEXT NOT NULL,
+  month      TEXT NOT NULL,
+  chars      INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (provider, month)
+);
 `;
 
 export const DEFAULT_SETTINGS = {
