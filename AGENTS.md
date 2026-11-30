@@ -66,6 +66,20 @@ Ayrıntılar:
     otomatik seçilir. Kullanıcı senaryosu verildiğinde hikâyeleştirme atlanır.
 20. Testlerde Gemini ağ çağrısı yapılmaz; sahte istemci (`tests/fakeGemini.ts`)
     veya enjekte edilen `fetchImpl` kullanılır.
+21. Ses yüklemeleri akışla diske yazılır; dosya adını sunucu üretir, orijinal ad
+    yalnızca metadata'dır. İçerik `ffprobe` ile doğrulanır (uzantıya güvenilmez),
+    boyut sınırı ve path traversal koruması uygulanır.
+22. Tüm ses 48 kHz mono WAV'a normalize edilir, `loudnorm` uygulanır; sessizlik
+    kırpma isteğe bağlıdır. `ffmpeg`/`ffprobe` yoksa anlaşılır hata verilir.
+23. TTS zinciri `settings.ttsChain` sırasıyla denenir; yalnızca kullanılabilir
+    sağlayıcılar. edge varsayılan, Piper yalnızca yapılandırılırsa, Google
+    varsayılan kapalı ve aylık karakter sayacı veritabanında tutulur.
+24. TTS önbelleği (metin + ses + sağlayıcı) özetiyle çalışır; ses aşaması
+    idempotenttir, tamamlanmış sahneleri atlar. Kelime/cümle zamanları
+    `scene-N.timings.json` olarak saklanır.
+25. Testlerde TTS sağlayıcıları ve ffmpeg çağrıları taklit edilir
+    (`tests/fakeAudio.ts`); gerçek ağa çıkılmaz. ffmpeg entegrasyon testi araç
+    yoksa atlanır.
 
 ## Kod stili
 
@@ -79,7 +93,8 @@ Ayrıntılar:
 - Fonksiyonlar küçük ve tek sorumluluklu olsun. Veritabanı erişimi `src/db` ve
   `src/jobs/repo.ts`, iş kuralları `src/jobs/service.ts`, orkestrasyon
   `src/worker/worker.ts`, kimlik doğrulama `src/auth/`, Gemini ve plan mantığı
-  `src/ai/`, senaryo aşaması `src/stages/scenario.ts` içinde kalsın.
+  `src/ai/`, senaryo aşaması `src/stages/scenario.ts`, ses araçları ve TTS
+  `src/audio/`, ses aşaması `src/stages/audio.ts` içinde kalsın.
 - Kullanıcıya görünen metinler Türkçe; tanımlayıcılar İngilizce.
 - **Yorum ekleme.** Kod kendi kendini açıklamalı; açıklama gerekiyorsa dokümana
   yaz.
@@ -100,6 +115,9 @@ npm run demo          # sahte job + yeniden başlatma demosu
 npm run smoke:gemini  # gerçek anahtarla küçük plan üretimi
 npm run cli -- list   # CLI
 npm run cli -- gemini-models  # kullanılabilir Gemini modelleri
+npm run cli -- tts-voices     # kullanılabilir TTS sesleri
+npm run cli -- tts-test "Merhaba dünya"  # gerçek ses üretimi
+npm run cli -- usage          # aylık TTS kullanımı
 node scripts/generate-icons.mjs  # PWA ikonlarını yeniden üret
 ```
 

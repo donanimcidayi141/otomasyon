@@ -40,6 +40,9 @@ reddedilir.
 | `npm run cli -- add "Başlık" --note "..."` | Yeni job ekler (`--scenario`, `--video-type short|long`) |
 | `npm run cli -- gemini-models` | Gemini API'den kullanılabilir modelleri listeler |
 | `npm run cli -- suggest --tur short --tema "..." --adet 3` | Gemini'den video fikri önerileri alır |
+| `npm run cli -- tts-voices [--provider edge] [--lang tr]` | Kullanılabilir TTS seslerini listeler |
+| `npm run cli -- tts-test "Metin" [--voice ...]` | Gerçek bir ses dosyası üretir |
+| `npm run cli -- usage` | Sağlayıcı bazında aylık karakter kullanımını gösterir |
 | `npm run cli -- list` | Job'ları listeler |
 | `npm run cli -- status <jobId>` | Bir job'ın durumunu gösterir |
 
@@ -83,7 +86,14 @@ kimlik doğrulama ister. İki yöntem geçerlidir:
 | GET | `/jobs/:id/plan` | `plan.json` içeriğini döndürür |
 | PUT | `/jobs/:id/plan` | Planı doğrular, eski sürümü `versions/` altına saklayıp kaydeder |
 | POST | `/scenario/suggest` | Gemini'den kısa video fikri önerileri (`tur`, `tema`, `adet`) |
-| GET | `/settings` | `defaultAgent`, `defaultModel`, `scenarioPrompt` |
+| POST | `/jobs/:id/audio/upload` | Çoklu ses yükler (multipart, varsayılan 200 MB) |
+| GET | `/jobs/:id/audio` | Yüklenen sesleri listeler |
+| GET | `/jobs/:id/audio/:file` | Ses dosyasını oynatma için akışla verir |
+| DELETE | `/jobs/:id/audio/:file` | Ses dosyasını siler |
+| POST | `/jobs/:id/audio/assign` | `{scene_no, file}` ile sahneye ses atar |
+| POST | `/jobs/:id/audio/preview` | `{text, voice, provider?}` ile kısa örnek üretir (base64) |
+| GET | `/usage` | Sağlayıcı bazında aylık kullanım/limit/kalan |
+| GET | `/settings` | `defaultAgent`, `defaultModel`, `scenarioPrompt`, `ttsChain`, `defaultVoice`, `googleTtsEnabled`, `googleMonthlyCap` |
 | PUT | `/settings` | Ayarları günceller |
 
 Örnek:
@@ -134,6 +144,56 @@ Gemini kotası dolarsa (HTTP 429) job `paused_quota` olur; ajan/model değiştir
 `POST /jobs/:id/resume` ile devam ettirebilirsiniz. İstemci geçici 5xx ve ağ
 hatalarında artan beklemeyle yeniden dener, isteklerde zaman aşımı uygular ve
 token kullanımını olaylara yazar.
+
+## Ses (audio aşaması)
+
+Ses aşaması her sahnenin sesini hazırlar. İki kaynak karışabilir:
+
+- `audio.source = "user"`: yüklenen ses kullanılır. Yükleme akışla diske yazılır,
+  sunucu dosya adını üretir, boyut sınırı uygulanır ve içerik `ffprobe` ile
+  doğrulanır (uzantıya güvenilmez).
+- `audio.source = "auto"`: TTS zinciriyle seslendirilir.
+
+Gereksinimler:
+
+1. `ffmpeg` ve `ffprobe` PATH'te olmalı. Değilse anlaşılır hata ve kurulum notu
+   verilir (Arch: `sudo pacman -S ffmpeg`, Debian/Ubuntu: `sudo apt install ffmpeg`).
+2. edge-tts (varsayılan sağlayıcı). Resmî olmayan bir yoldur:
+
+   ```bash
+   python3 -m pip install --user edge-tts   # ya da: pipx install edge-tts
+   # ya da izole venv:
+   python3 -m venv ~/.venvs/edge-tts
+   ~/.venvs/edge-tts/bin/pip install edge-tts
+   # .env: EDGE_TTS_PYTHON=~/.venvs/edge-tts/bin/python3
+   ```
+
+   Sesleri canlı listelemek için `npm run cli -- tts-voices --provider edge --lang tr`.
+   Varsayılan Türkçe sesler `tr-TR-EmelNeural` ve `tr-TR-AhmetNeural`'dir; adlar
+   sabit varsayılmaz, listeden doğrulanır. Kelime/cümle zamanları
+   `assets/audio/scene-N.timings.json` olarak saklanır.
+
+3. Google Cloud TTS (Chirp 3 HD) **varsayılan kapalıdır**. Yalnızca
+   `GOOGLE_TTS_API_KEY` ve `GOOGLE_TTS_ENABLED=true` (ya da ayarlarda
+   `googleTtsEnabled`) ise denenir. Aylık karakter sayacı veritabanında tutulur,
+   `GOOGLE_TTS_MONTHLY_CAP` (varsayılan 800.000) sınırına gelince atlanır; %90'da
+   olay yazılır.
+
+4. Piper (yerel) yalnızca `PIPER_BIN` ve `PIPER_MODEL` tanımlıysa devreye girer.
+   Türkçe modeli elle indirin (ör. Piper releases'teki `tr_TR-*` ses), sonra:
+
+   ```bash
+   PIPER_BIN=/usr/local/bin/piper
+   PIPER_MODEL=/path/to/tr_TR-model.onnx
+   ```
+
+Zincir sırası `settings.ttsChain` ile değişir (varsayılan
+`["edge","piper","google"]`); yalnızca kullanılabilir sağlayıcılar denenir, biri
+hata verirse sıradakine geçilir ve hangisinin kullanıldığı olaylara yazılır.
+
+Ses aşaması bitince `plan.json` güncellenir: her sahnede `audio.{source, file,
+duration_sec, provider, timings_file}`, `meta.totalDurationSeconds`. `short`
+videoda toplam 60 sn'yi aşarsa olaya uyarı yazılır (engellenmez).
 
 ## Telefondan güvenli bağlantı (Tailscale)
 

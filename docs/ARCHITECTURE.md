@@ -106,7 +106,7 @@ oluşturulduğunda boş bir iskelet yazılır; gerçek plan senaryo aşamasında
 Sıra sabittir:
 
 1. `scenario` — senaryo ve sahne planı (gerçek, Gemini; sonunda onay bekler)
-2. `audio` — seslendirme / ses üretimi
+2. `audio` — seslendirme / ses üretimi (gerçek; karma user+auto)
 3. `visuals` — görsel üretimi
 4. `matching` — ses, görsel ve sahne eşleştirme
 5. `animation` — 2.5D animasyon
@@ -114,8 +114,8 @@ Sıra sabittir:
 7. `render` — önizleme sonrası render (onay ister)
 8. `publish` — YouTube, Instagram, Facebook yükleme
 
-`scenario` dışındaki aşamalar bu adımda hâlâ "henüz uygulanmadı" yazıp başarılı
-dönen sahtelerdir. Bir aşama üç sonuçtan birini döndürür: `done` (tamam),
+`scenario` ve `audio` dışındaki aşamalar bu adımda hâlâ "henüz uygulanmadı"
+yazıp başarılı dönen sahtelerdir. Bir aşama üç sonuçtan birini döndürür: `done` (tamam),
 `waiting_approval` (onay bekliyor), `paused_quota` (kota doldu). Ajan kotası hata
 olarak fırlatılırsa worker bunu da `paused_quota` durumuna çevirir.
 
@@ -206,6 +206,42 @@ Sunucuya ulaşılamadığında arayüz "PC'ye ulaşılamıyor" ekranı gösterir
 
 Senaryo önerisi `POST /scenario/suggest` ayrı bir hafif istektir; iş oluşturmaz,
 yalnızca başlık + özet listesi döndürür.
+
+## 9. Ses (audio) aşaması
+
+Ses aşaması her sahnenin sesini hazırlar ve `plan.json`'ı günceller.
+
+- `audio.source = "user"`: kullanıcının yüklediği dosya. Yükleme
+  `POST /jobs/:id/audio/upload` ile multipart akış olarak diske yazılır; sunucu
+  dosya adını üretir (orijinal ad yalnızca metadata), boyut sınırı uygulanır
+  (`MAX_UPLOAD_MB`, varsayılan 200). Dosya içeriği `ffprobe` ile doğrulanır,
+  `ffmpeg` ile 48 kHz mono WAV'a normalleştirilir, `loudnorm` uygulanır ve süre
+  ölçülür.
+- `audio.source = "auto"`: TTS zinciri ile üretilir.
+
+Kullanıcı sesi kaynağı olup dosyası olmayan sahneler toplanır; aşama
+`waiting_approval` döner ve eksik sahne numaralarını mesajda yazar. Kullanıcı
+onaylarsa (`stage_approved`) bu sahneler `auto` kabul edilir ve seslendirilir.
+
+TTS sağlayıcıları:
+
+- `edge` (varsayılan): Microsoft Edge sesleri, `edge-tts` üzerinden. Python
+  modülü varsa `scripts/edge_tts_helper.py` ile ses + kelime/cümle zamanları
+  alınır; yalnızca ikili (binary) varsa zamanlar olmadan çalışır.
+- `piper` (yerel): yalnızca `PIPER_BIN` ve `PIPER_MODEL` tanımlıysa.
+- `google` (Chirp 3 HD): varsayılan kapalı; anahtar + ayar gerekir. Aylık karakter
+  sayacı `provider_usage` tablosunda tutulur, `googleMonthlyCap` sınırında atlanır.
+
+Zincir `settings.ttsChain` ile sıralanır; yalnızca kullanılabilir sağlayıcılar
+denenir, biri hata verirse sıradakine geçilir ve seçim olaylara yazılır. Uzun
+metinler cümle sınırlarından parçalanır, parçalar birleştirilir. Önbellek anahtarı
+(metin + ses + sağlayıcı) özetidir; aynıysa yeniden sentezlenmez. Aşama
+idempotenttir: dosyası ve süresi olan sahneler atlanır.
+
+Çıktı: `assets/audio/scene-<no>.wav` ve varsa `scene-<no>.timings.json`.
+`plan.json` içine her sahne için `duration_sec`, `provider`, `timings_file` ve
+`meta.totalDurationSeconds` yazılır. `short` videoda toplam 60 sn'yi aşarsa olaya
+uyarı yazılır (engellenmez).
 
 ## Bu adımda olmayanlar
 

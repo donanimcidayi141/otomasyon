@@ -221,3 +221,70 @@ fonksiyonu kullanır; böylece sahte başlıkla limiter atlatılamaz.
 bayrağıyla verilir. Tailscale Serve TLS'i sonlandırdığı için bu başlık güvenilir
 kaynak (yerel proxy) üzerinden gelir. `HttpOnly` ve `SameSite=Strict` her durumda
 korunur.
+
+## D32 — X-Forwarded-For'un güvenilir (son) değeri kullanılır
+
+Tailscale Serve, Go'nun `httputil.ReverseProxy` tabanlı ters vekilidir; gelen
+`X-Forwarded-For` başlığına gerçek istemci IP'sini **sona ekler**. İstemci kendi
+başlığını ekleyip ilk değeri sahteleyebileceği için `resolveClientIp`, yalnızca
+gerçek bağlantı loopback ise **son** değeri kullanır. Dışarıdan gelen isteklerde
+başlık tamamen yok sayılır. D30'daki "ilk değer" yaklaşımı bu kararla geçersizdir.
+
+## D33 — Gemini modeli: `gemini-4-hydrogen`
+
+`.env`'deki anahtarla `gemini-models` listesi alındı. Ücretsiz katmanda
+`gemini-4-hydrogen`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`,
+`gemini-flash-lite-latest` çalıştı; `gemini-3.8-flash` sık sık 503 (yüksek talep),
+`gemini-3.8-flash-lite` bulunamadı, `gemini-2.5-flash` yeni kullanıcılara kapalı.
+Kullanıcı tercihi doğrultusunda `GEMINI_MODEL=gemini-4-hydrogen` seçildi. Bu
+model ara sıra 503 döndürür; mevcut artan beklemeli yeniden deneme bunu karşılar.
+`smoke:gemini`, serbest kota tükendiğinde `429` → `AgentQuotaError` ile anlaşılır
+şekilde durur.
+
+## D34 — edge-tts: Python alt süreci + yardımcı betik
+
+edge-tts resmî olmayan bir yoldur. Node paketi yerine Python `edge-tts` modülü
+tercih edildi; ses ve **kelime/cümle zamanlarını** almak için
+`scripts/edge_tts_helper.py` alt süreç olarak çağrılır. Bu, saf JS yollarına göre
+daha güncel ve zaman bilgisini doğrudan verir. Python yorumlayıcısı
+`EDGE_TTS_PYTHON` (varsayılan `python3`) ile seçilir; modül yoksa `EDGE_TTS_BIN`
+ikilisi varsa zamanlar olmadan kullanılır. Microsoft bazı seslerde yalnızca
+`SentenceBoundary` döndürdüğü için yardımcı betik hem `WordBoundary` hem
+`SentenceBoundary` olaylarını zaman olarak kaydeder.
+
+## D35 — Google TTS sayacı veritabanında, sınırda sağlayıcı atlanır
+
+Aylık Google karakter kullanımı `provider_usage(provider, month, chars)`
+tablosunda tutulur; yeniden başlatmada sıfırlanmaz. `GOOGLE_TTS_MONTHLY_CAP`
+(varsayılan 800.000, ücretsiz 1M'nin altında güvenlik payı) aşıldığında
+`isAvailable()` false döner ve zincirdeki sonraki sağlayıcı denenir. Kullanım
+%90'a ulaşınca olay yazılır.
+
+## D36 — Piper yalnızca açıkça yapılandırılırsa
+
+Piper ikilisi ve modeli büyük dosyalar olduğundan otomatik indirme yapılmaz.
+`PIPER_BIN` ve `PIPER_MODEL` tanımlı değilse sağlayıcı sessizce atlanır; README'de
+Türkçe modelin elle nasıl indirileceği anlatılır.
+
+## D37 — Ses normalizasyonu: 48 kHz mono WAV + loudnorm
+
+Tüm kullanıcı sesleri ve TTS çıktıları `ffmpeg` ile 48 kHz mono PCM WAV'a
+normalize edilir ve `loudnorm=I=-16:TP=-1.5:LRA=11` uygulanır. Tek biçim, sonraki
+eşleştirme/kurgu aşamalarını ve birleştirmeyi basitleştirir. Sessizlik kırpma
+(`TRIM_SILENCE`) isteğe bağlıdır, varsayılan kapalıdır.
+
+## D38 — Yükleme güvenliği
+
+Yüklemeler multipart akışla diske yazılır; dosya adını sunucu üretir
+(`user-<rastgele>.wav`), orijinal ad yalnızca metadata olarak saklanır. İçerik
+`ffprobe` ile doğrulanır (uzantıya güvenilmez). Boyut sınırı
+(`MAX_UPLOAD_MB`, varsayılan 200) aşılırsa `413`. Dosya adı çözümlemesi
+`^[A-Za-z0-9._-]+\.wav$` ile sınırlanır ve kök dizin dışına çıkan yollar
+reddedilir (path traversal koruması).
+
+## D39 — Önbellek dosya tabanlı, anahtar metin+ses+sağlayıcı
+
+TTS önbelleği `assets/audio/cache/<sha256>.wav` olarak tutulur; anahtar
+`provider|voice|lang|text` özetidir. Aynı sahne metni ve sesiyle yeniden
+çalıştırma sentez yapmaz (kota ve zaman tasarrufu). Ayrıca aşama idempotenttir:
+`audio.duration_sec` ve dosyası olan sahneler atlanır.
