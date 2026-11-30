@@ -5,8 +5,17 @@ import { timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import fastifyStatic from "@fastify/static";
 import type { AgentRegistry } from "../agent/registry.js";
-import type { AppConfig } from "../config.js";
+import { AgentQuotaError } from "../agent/types.js";
+import { isLoopbackHost, type AppConfig } from "../config.js";
 import type { Db } from "../db/database.js";
+import { coercePlan, validatePlan, SUGGEST_SCHEMA } from "../ai/plan.js";
+import { loadPrompt, renderTemplate } from "../ai/prompts.js";
+import {
+  GeminiConfigError,
+  GeminiResponseError,
+  type GeminiService,
+} from "../ai/types.js";
+import { readPlanFile, savePlanWithVersion } from "../jobs/planStore.js";
 import { getSettings, putSettings } from "../db/settings.js";
 import {
   clearSessionCookie,
@@ -19,7 +28,7 @@ import {
   sessionCookie,
 } from "../auth/sessions.js";
 import { LoginRateLimiter } from "../auth/rateLimit.js";
-import { listEvents } from "../jobs/events.js";
+import { addEvent, listEvents } from "../jobs/events.js";
 import { listJobs } from "../jobs/repo.js";
 import {
   approveJob,
@@ -40,9 +49,10 @@ export interface BuildAppOptions {
   logger?: boolean;
   rateLimiter?: LoginRateLimiter;
   webRoot?: string;
+  gemini?: GeminiService;
 }
 
-const PROTECTED_PREFIXES = ["/jobs", "/settings"];
+const PROTECTED_PREFIXES = ["/jobs", "/settings", "/scenario"];
 const PUBLIC_PATHS = new Set(["/health", "/auth/login", "/auth/me", "/auth/logout"]);
 
 const SECURITY_HEADERS: Record<string, string> = {
@@ -88,8 +98,31 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function wantsSecureCookie(reply: FastifyReply): boolean {
   const forwarded = reply.request.headers["x-forwarded-proto"];
-  const proto = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  const rawProto = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  const proto = rawProto?.split(",")[0]?.trim().toLowerCase();
   return reply.request.protocol === "https" || proto === "https";
+}
+
+function isLoopbackAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  const normalized = address.replace(/^::ffff:/, "").toLowerCase();
+  return isLoopbackHost(normalized);
+}
+
+export function resolveClientIp(
+  remoteAddress: string | undefined,
+  forwardedFor: string | undefined,
+): string {
+  const remote = remoteAddress?.trim() || "unknown";
+  if (isLoopbackAddress(remote) && forwardedFor) {
+    const first = forwardedFor.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  return remote;
+}
+
+function firstHeader(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
 }
 
 function isProtected(path: string): boolean {
@@ -151,7 +184,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   }));
 
   app.post("/auth/login", async (request, reply) => {
-    const ip = request.ip;
+    const ip = resolveClientIp(
+      request.socket.remoteAddress,
+      firstHeader(request.headers["x-forwarded-for"]),
+    );
     const decision = rateLimiter.check(ip);
     if (!decision.allowed) {
       reply.header("Retry-After", String(decision.retryAfterSeconds));
@@ -196,6 +232,14 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       typeof body.userNote === "string" ? body.userNote : undefined;
     const agent = typeof body.agent === "string" ? body.agent : undefined;
     const model = typeof body.model === "string" ? body.model : undefined;
+    const inputType =
+      body.inputType === "scenario" || body.inputType === "idea"
+        ? body.inputType
+        : undefined;
+    const videoType =
+      body.videoType === "short" || body.videoType === "long"
+        ? body.videoType
+        : undefined;
     if (agent !== undefined && !registry.get(agent)) {
       reply.code(400).send({ error: `Bilinmeyen ajan: ${agent}` });
       return;
@@ -205,6 +249,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       userNote,
       agent,
       model,
+      inputType,
+      videoType,
     } satisfies CreateJobRequest);
     reply.code(201).send({ job });
   });
@@ -259,7 +305,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   app.put("/settings", async (request) => {
     const body = isRecord(request.body) ? request.body : {};
-    const patch: { defaultAgent?: string; defaultModel?: string } = {};
+    const patch: {
+      defaultAgent?: string;
+      defaultModel?: string;
+      scenarioPrompt?: string;
+    } = {};
     if (typeof body.defaultAgent === "string") {
       if (!registry.get(body.defaultAgent)) {
         throw new JobActionError(
@@ -272,8 +322,109 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     if (typeof body.defaultModel === "string") {
       patch.defaultModel = body.defaultModel;
     }
+    if (typeof body.scenarioPrompt === "string") {
+      patch.scenarioPrompt = body.scenarioPrompt;
+    }
     const settings = putSettings(db, patch);
     return { settings };
+  });
+
+  app.get<{ Params: { id: string } }>("/jobs/:id/plan", async (request, reply) => {
+    requireJob(db, request.params.id);
+    const result = readPlanFile(config.dataDir, request.params.id);
+    if (result.error) {
+      return reply.code(422).send({ error: `plan.json okunamadı: ${result.error}` });
+    }
+    if (!result.plan) {
+      return reply.code(404).send({ error: "Plan bulunamadı" });
+    }
+    return { plan: result.plan };
+  });
+
+  app.put<{ Params: { id: string } }>(
+    "/jobs/:id/plan",
+    async (request, reply) => {
+      requireJob(db, request.params.id);
+      const body = isRecord(request.body) ? request.body : {};
+      const raw = isRecord(body) && "plan" in body ? body.plan : body;
+      if (!isRecord(raw)) {
+        return reply.code(400).send({ error: "Geçerli bir plan nesnesi gerekli" });
+      }
+      const plan = coercePlan(raw);
+      const validation = validatePlan(plan);
+      if (!validation.valid) {
+        return reply
+          .code(400)
+          .send({ error: "Plan şemaya uymuyor", details: validation.errors });
+      }
+      const saved = savePlanWithVersion(config.dataDir, request.params.id, plan);
+      addEvent(db, {
+        jobId: request.params.id,
+        type: "plan_updated",
+        message: saved.version
+          ? `Plan güncellendi, önceki sürüm plan.v${saved.version}.json olarak saklandı`
+          : "Plan güncellendi",
+        data: { version: saved.version, scenes: plan.scenes.length },
+      });
+      return { plan: saved.plan, version: saved.version };
+    },
+  );
+
+  app.post("/scenario/suggest", async (request, reply) => {
+    if (!options.gemini) {
+      return reply
+        .code(503)
+        .send({ error: "Gemini yapılandırılmamış (GEMINI_API_KEY yok)" });
+    }
+    const body = isRecord(request.body) ? request.body : {};
+    const tur =
+      typeof body.tur === "string" && body.tur.trim()
+        ? body.tur.trim()
+        : "short";
+    const tema = typeof body.tema === "string" ? body.tema.trim() : "";
+    const adet = Math.min(
+      8,
+      Math.max(1, Math.round(typeof body.adet === "number" ? body.adet : 3)),
+    );
+    const template = loadPrompt("suggest", "default", {
+      override: getSettings(db).scenarioPrompt,
+    });
+    const prompt = renderTemplate(template.template, {
+      tur,
+      tema: tema || "(belirtilmedi)",
+      adet,
+      language: "tr",
+    });
+    try {
+      const result = await options.gemini.generateJson({
+        prompt,
+        schema: SUGGEST_SCHEMA,
+        temperature: 0.9,
+      });
+      const data = result.data as { ideas?: unknown };
+      const ideas = Array.isArray(data.ideas)
+        ? data.ideas
+            .filter(
+              (item): item is { title: string; summary: string } =>
+                isRecord(item) &&
+                typeof item.title === "string" &&
+                typeof item.summary === "string",
+            )
+            .slice(0, adet)
+        : [];
+      return { ideas, usage: result.usage };
+    } catch (error) {
+      if (error instanceof AgentQuotaError) {
+        return reply.code(429).send({ error: error.message });
+      }
+      if (error instanceof GeminiConfigError) {
+        return reply.code(503).send({ error: error.message });
+      }
+      if (error instanceof GeminiResponseError) {
+        return reply.code(502).send({ error: error.message });
+      }
+      throw error;
+    }
   });
 
   if (fs.existsSync(webRoot)) {

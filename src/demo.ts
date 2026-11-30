@@ -6,7 +6,7 @@ import { openDatabase, type Db } from "./db/database.js";
 import { listEvents } from "./jobs/events.js";
 import { getJob } from "./jobs/repo.js";
 import { approveJob, createJobWithFiles } from "./jobs/service.js";
-import { STAGE_KEYS } from "./stages/defaultStages.js";
+import { STAGE_KEYS, createStubStages } from "./stages/defaultStages.js";
 import type { Job } from "./jobs/types.js";
 import { Worker } from "./worker/worker.js";
 
@@ -42,7 +42,7 @@ async function main(): Promise<void> {
   log(`\n1) Job oluşturuldu: ${job.id}`);
   log(`   Klasör: ${path.join(dataDir, "jobs", job.id)}`);
 
-  let worker = new Worker({ db, dataDir, registry });
+  let worker = new Worker({ db, dataDir, registry, stages: createStubStages() });
   let current = await runUntilStopped(db, worker, job.id);
   log(`\n2) Sahte aşamalar çalıştı. Durum: ${current.status}`);
   log(`   Sıradaki aşama: ${STAGE_KEYS[current.stageIndex] ?? "(yok)"}`);
@@ -54,7 +54,7 @@ async function main(): Promise<void> {
   log("   Yeniden açılıyor (yeni DB bağlantısı ve yeni worker)...");
 
   db = openDatabase(databasePath(dataDir));
-  worker = new Worker({ db, dataDir, registry });
+  worker = new Worker({ db, dataDir, registry, stages: createStubStages() });
 
   current = getJob(db, job.id)!;
   log(`   Kaldığı yer: aşama ${current.stageIndex} (${STAGE_KEYS[current.stageIndex]})`);

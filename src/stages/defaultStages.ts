@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { GeminiService } from "../ai/types.js";
+import { createScenarioStage } from "./scenario.js";
 import type { Stage, StageResult } from "./types.js";
 
 export const STAGE_KEYS = [
@@ -44,6 +46,25 @@ function createStubStage(key: StageKey): Stage {
   };
 }
 
-export function createDefaultStages(): Stage[] {
+export interface DefaultStagesOptions {
+  gemini?: GeminiService;
+  promptsDir?: string;
+  getScenarioPrompt?: () => string;
+}
+
+export function createDefaultStages(options: DefaultStagesOptions = {}): Stage[] {
+  return STAGE_KEYS.map((key) => {
+    if (key === "scenario" && options.gemini) {
+      return createScenarioStage({
+        gemini: options.gemini,
+        promptsDir: options.promptsDir,
+        getScenarioPrompt: options.getScenarioPrompt,
+      });
+    }
+    return createStubStage(key);
+  });
+}
+
+export function createStubStages(): Stage[] {
   return STAGE_KEYS.map((key) => createStubStage(key));
 }

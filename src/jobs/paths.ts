@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { jobsRoot } from "../config.js";
+import { emptyPlan, type VideoType } from "../ai/plan.js";
 
 export interface JobPaths {
   root: string;
@@ -29,15 +30,14 @@ export function jobPaths(dataDir: string, jobId: string): JobPaths {
   };
 }
 
+export type InputType = "idea" | "scenario";
+
 export interface JobFilesInput {
   title: string;
   userNote: string;
+  inputType?: InputType;
+  videoType?: VideoType;
 }
-
-const EMPTY_PLAN = {
-  version: 1,
-  scenes: [],
-};
 
 export function ensureJobFiles(
   dataDir: string,
@@ -56,7 +56,11 @@ export function ensureJobFiles(
     fs.writeFileSync(paths.brief, briefTemplate(input), "utf8");
   }
   if (!fs.existsSync(paths.plan)) {
-    fs.writeFileSync(paths.plan, `${JSON.stringify(EMPTY_PLAN, null, 2)}\n`, "utf8");
+    const plan = emptyPlan({
+      title: input.title,
+      videoType: input.videoType ?? "short",
+    });
+    fs.writeFileSync(paths.plan, `${JSON.stringify(plan, null, 2)}\n`, "utf8");
   }
   if (!fs.existsSync(paths.decisionLog)) {
     fs.writeFileSync(paths.decisionLog, decisionLogTemplate(input), "utf8");
@@ -65,16 +69,49 @@ export function ensureJobFiles(
   return paths;
 }
 
+export interface BriefMetadata {
+  inputType: InputType;
+  videoType: VideoType;
+  title: string;
+  body: string;
+}
+
+export function parseBrief(content: string, fallbackTitle: string): BriefMetadata {
+  const inputType: InputType = /<!--\s*input-type:\s*scenario\s*-->/.test(content)
+    ? "scenario"
+    : "idea";
+  const videoType: VideoType = /<!--\s*video-type:\s*long\s*-->/.test(content)
+    ? "long"
+    : "short";
+  const titleMatch = /^#\s+(.+)$/m.exec(content);
+  const noteMatch = /## Kullanıcı notu[^\n]*\n+([\s\S]*?)(?:\n## |$)/.exec(content);
+  return {
+    inputType,
+    videoType,
+    title: titleMatch?.[1]?.trim() || fallbackTitle,
+    body: (noteMatch?.[1] ?? content).trim(),
+  };
+}
+
 function briefTemplate(input: JobFilesInput): string {
+  const inputType = input.inputType ?? "idea";
+  const videoType = input.videoType ?? "short";
+  const inputLabel =
+    inputType === "scenario" ? "Kullanıcı senaryosu" : "Kullanıcı fikri";
   return `# ${input.title}
 
+<!-- input-type: ${inputType} -->
+<!-- video-type: ${videoType} -->
+
 ## Kullanıcı notu (şartname)
+
+${inputLabel}:
 
 ${input.userNote.trim() || "_Not girilmedi._"}
 
 ## Brief
 
-_Bu bölüm sonraki adımlarda ajan tarafından doldurulacak._
+_Bu bölüm senaryo aşamasında Gemini tarafından doldurulur._
 `;
 }
 

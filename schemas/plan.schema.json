@@ -2,55 +2,235 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://localhost/schemas/plan.schema.json",
   "title": "Sahne planı (plan.json)",
-  "description": "Bir video job'ının ortak dilidir. Ajanlar ve sunucu bu şemayı kullanır.",
+  "description": "Bir video job'ının ortak dilidir. Senaryo aşaması üretir, sonraki aşamalar ve ajanlar bu şemayı kullanır.",
   "type": "object",
-  "required": ["version", "scenes"],
+  "required": [
+    "version",
+    "meta",
+    "characters",
+    "chapters",
+    "scenes"
+  ],
   "additionalProperties": false,
   "properties": {
     "version": {
       "type": "integer",
       "minimum": 1
     },
+    "meta": {
+      "type": "object",
+      "required": [
+        "title",
+        "videoType",
+        "aspectRatio",
+        "language",
+        "targetDurationSeconds",
+        "platforms",
+        "totalNarrationChars"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "videoType": {
+          "enum": [
+            "short",
+            "long"
+          ]
+        },
+        "aspectRatio": {
+          "enum": [
+            "9:16",
+            "16:9"
+          ]
+        },
+        "language": {
+          "type": "string",
+          "minLength": 2
+        },
+        "targetDurationSeconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "platforms": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "youtube",
+              "instagram",
+              "facebook",
+              "tiktok"
+            ]
+          }
+        },
+        "totalNarrationChars": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "generatedBy": {
+          "type": "string"
+        }
+      }
+    },
+    "characters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "designPrompt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "type": "string"
+          },
+          "designPrompt": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "chapters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "sceneIds"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sceneIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "minItems": 1
+    },
     "scenes": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["scene", "text"],
+        "required": [
+          "id",
+          "no",
+          "chapterId",
+          "narration",
+          "visualDescription",
+          "imagePrompt",
+          "characterIds",
+          "estimatedDurationSeconds",
+          "audio",
+          "image"
+        ],
         "additionalProperties": false,
         "properties": {
-          "scene": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "Sahne numarası"
-          },
-          "text": {
+          "id": {
             "type": "string",
-            "description": "Sahnenin anlatım / diyalog metni"
+            "minLength": 1
+          },
+          "no": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "chapterId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "narration": {
+            "type": "string"
+          },
+          "visualDescription": {
+            "type": "string"
+          },
+          "imagePrompt": {
+            "type": "string"
+          },
+          "characterIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "estimatedDurationSeconds": {
+            "type": "number",
+            "minimum": 0
           },
           "audio": {
-            "type": ["string", "null"],
-            "description": "assets/audio içindeki ses dosyasının yolu ya da adı"
+            "type": "object",
+            "required": [
+              "source",
+              "file"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "source": {
+                "enum": [
+                  "user",
+                  "auto"
+                ],
+                "default": "auto"
+              },
+              "file": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
           },
           "image": {
-            "type": ["string", "null"],
-            "description": "assets/images içindeki görsel dosyasının yolu ya da adı"
-          },
-          "autoGenerateImage": {
-            "type": "boolean",
-            "default": false,
-            "description": "true ise görsel otomatik üretilecek"
-          },
-          "durationSeconds": {
-            "type": "number",
-            "minimum": 0,
-            "description": "Sahnenin tahmini süresi (saniye)"
-          },
-          "notes": {
-            "type": "string",
-            "description": "Sahneye özel notlar"
+            "type": "object",
+            "required": [
+              "source",
+              "file"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "source": {
+                "enum": [
+                  "user",
+                  "auto",
+                  "animation_2_5d"
+                ],
+                "default": "auto"
+              },
+              "file": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
           }
         }
-      }
+      },
+      "minItems": 1
     }
   }
 }

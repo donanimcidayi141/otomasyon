@@ -3,6 +3,7 @@ import type { Db } from "./database.js";
 export interface Settings {
   defaultAgent: string;
   defaultModel: string;
+  scenarioPrompt: string;
 }
 
 interface SettingRow {
@@ -18,6 +19,7 @@ export function getSettings(db: Db): Settings {
   return {
     defaultAgent: map.get("defaultAgent") ?? "dummy",
     defaultModel: map.get("defaultModel") ?? "none",
+    scenarioPrompt: map.get("scenarioPrompt") ?? "",
   };
 }
 
@@ -32,6 +34,9 @@ export function putSettings(db: Db, patch: Partial<Settings>): Settings {
   }
   if (patch.defaultModel !== undefined) {
     upsert.run("defaultModel", patch.defaultModel, now);
+  }
+  if (patch.scenarioPrompt !== undefined) {
+    upsert.run("scenarioPrompt", patch.scenarioPrompt, now);
   }
   return getSettings(db);
 }

@@ -16,6 +16,7 @@ export interface StageContext {
   job: Job;
   jobDir: string;
   agent: AgentAdapter;
+  approved: boolean;
   log: StageLogger;
 }
 

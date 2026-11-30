@@ -20,10 +20,12 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit && npm run typecheck -w web",
     "build": "npm run build:web && tsc --noEmit",
-    "build:web": "npm run build -w web"
+    "build:web": "npm run build -w web",
+    "smoke:gemini": "tsx src/smoke/gemini.ts"
   },
   "dependencies": {
     "@fastify/static": "^8.0.0",
+    "ajv": "^8.20.0",
     "fastify": "^5.2.0"
   },
   "devDependencies": {

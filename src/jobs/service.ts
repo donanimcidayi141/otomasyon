@@ -2,15 +2,18 @@ import { randomUUID } from "node:crypto";
 import type { Db } from "../db/database.js";
 import { getSettings } from "../db/settings.js";
 import { addEvent } from "./events.js";
-import { ensureJobFiles } from "./paths.js";
+import { ensureJobFiles, type InputType } from "./paths.js";
 import { createJob, getJob, updateJob } from "./repo.js";
 import { JobActionError, type Job } from "./types.js";
+import type { VideoType } from "../ai/plan.js";
 
 export interface CreateJobRequest {
   title?: string;
   userNote?: string;
   agent?: string;
   model?: string;
+  inputType?: InputType;
+  videoType?: VideoType;
 }
 
 export function createJobWithFiles(
@@ -25,13 +28,15 @@ export function createJobWithFiles(
   const model = request.model?.trim() || settings.defaultModel;
   const id = randomUUID();
 
+  const inputType: InputType = request.inputType ?? "idea";
+  const videoType: VideoType = request.videoType ?? "short";
   const job = createJob(db, id, { title, userNote, agent, model });
-  ensureJobFiles(dataDir, id, { title, userNote });
+  ensureJobFiles(dataDir, id, { title, userNote, inputType, videoType });
   addEvent(db, {
     jobId: id,
     type: "job_created",
     message: `Job oluşturuldu: ${title}`,
-    data: { agent, model },
+    data: { agent, model, inputType, videoType },
   });
   return job;
 }

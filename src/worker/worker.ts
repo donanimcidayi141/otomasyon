@@ -150,6 +150,7 @@ export class Worker {
           job,
           jobDir: paths.root,
           agent,
+          approved: hasStageApproval(this.db, jobId, stage.key),
           log: (type, message, data) =>
             addEvent(this.db, { jobId, type, stage: stage.key, message, data }),
         });

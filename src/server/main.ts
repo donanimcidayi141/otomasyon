@@ -1,6 +1,9 @@
 import { createDefaultAgentRegistry } from "../agent/index.js";
+import { GeminiClient } from "../ai/gemini.js";
 import { assertSafeBinding, databasePath, loadConfig } from "../config.js";
 import { openDatabase } from "../db/database.js";
+import { getSettings } from "../db/settings.js";
+import { createDefaultStages } from "../stages/defaultStages.js";
 import { Worker } from "../worker/worker.js";
 import { buildApp } from "./app.js";
 
@@ -21,10 +24,29 @@ async function main(): Promise<void> {
     );
   }
 
+  if (!config.geminiApiKey) {
+    console.warn(
+      "[uyarı] GEMINI_API_KEY tanımlı değil. Senaryo aşaması çalışmayacak; " +
+        "diğer aşamalar ve API kullanılabilir.",
+    );
+  } else if (!config.geminiModel) {
+    console.warn(
+      "[uyarı] GEMINI_MODEL tanımlı değil. Modeller: npm run cli -- gemini-models",
+    );
+  }
+
   const db = openDatabase(databasePath(config.dataDir));
   const registry = createDefaultAgentRegistry();
-  const worker = new Worker({ db, dataDir: config.dataDir, registry });
-  const app = buildApp({ config, db, registry, logger: true });
+  const gemini = new GeminiClient({
+    apiKey: config.geminiApiKey,
+    model: config.geminiModel,
+  });
+  const stages = createDefaultStages({
+    gemini,
+    getScenarioPrompt: () => getSettings(db).scenarioPrompt,
+  });
+  const worker = new Worker({ db, dataDir: config.dataDir, registry, stages });
+  const app = buildApp({ config, db, registry, gemini, logger: true });
 
   worker.start();
 

@@ -9,6 +9,8 @@ export interface AppConfig {
   appPassword: string;
   usingDefaultPassword: boolean;
   sessionTtlDays: number;
+  geminiApiKey: string;
+  geminiModel: string;
 }
 
 export const DEFAULT_TOKEN = "dev-token-change-me";
@@ -47,6 +49,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       rawPassword && rawPassword.length > 0 ? rawPassword : DEFAULT_PASSWORD,
     usingDefaultPassword: !rawPassword,
     sessionTtlDays: positiveInt(env.SESSION_TTL_DAYS, 30),
+    geminiApiKey: env.GEMINI_API_KEY?.trim() ?? "",
+    geminiModel: env.GEMINI_MODEL?.trim() ?? "",
   };
 }
 
